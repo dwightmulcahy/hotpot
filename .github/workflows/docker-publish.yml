@@ -81,7 +81,7 @@ jobs:
   publish:
     name: Publish Hotpot image
     needs: [ci, validate-tag]
-    uses: dwightmulcahy/repo-template/.github/workflows/reusable-docker-publish.yml@f508f4b91a429dcbe7cfa6cdb6205f8d90f28042
+    uses: dwightmulcahy/repo-template/.github/workflows/reusable-docker-publish.yml@771fd24765550893629949cb4cd3a27359a4d3e2
     with:
       image: dwightmulcahy/hotpot
       tag: ${{ github.ref_name }}
@@ -99,7 +99,7 @@ jobs:
   publish-dashboard:
     name: Publish Hotpot dashboard
     needs: [ci, validate-tag]
-    uses: dwightmulcahy/repo-template/.github/workflows/reusable-docker-publish.yml@f508f4b91a429dcbe7cfa6cdb6205f8d90f28042
+    uses: dwightmulcahy/repo-template/.github/workflows/reusable-docker-publish.yml@771fd24765550893629949cb4cd3a27359a4d3e2
     with:
       image: dwightmulcahy/hotpot-dashboard
       dockerfile: Dockerfile.dashboard
