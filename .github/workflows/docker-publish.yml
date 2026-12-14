@@ -130,7 +130,7 @@ jobs:
           fetch-depth: 0
 
       - name: Generate conventional release notes
-        uses: dwightmulcahy/repo-template/.github/actions/release-notes@f508f4b91a429dcbe7cfa6cdb6205f8d90f28042
+        uses: dwightmulcahy/repo-template/.github/actions/release-notes@092386547608b1f1e27ab64395aabb040d25b960
         with:
           tag: ${{ github.ref_name }}
           project-name: "Hotpot"
