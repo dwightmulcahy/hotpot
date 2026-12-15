@@ -17,7 +17,7 @@ permissions:
 jobs:
   lint:
     name: Shared Python lint
-    uses: dwightmulcahy/repo-template/.github/workflows/reusable-python-ci.yml@771fd24765550893629949cb4cd3a27359a4d3e2
+    uses: dwightmulcahy/repo-template/.github/workflows/reusable-python-ci.yml@092386547608b1f1e27ab64395aabb040d25b960
     with:
       python-version: '3.12'
       install-command: python -m pip install --upgrade pip "ruff>=0.8" "pyflakes>=3.2"
