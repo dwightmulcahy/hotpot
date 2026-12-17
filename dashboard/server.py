@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import html
 import json
 import os
 import uuid
@@ -44,6 +45,16 @@ WHATS_NEW_ASSET = (
 )
 
 
+def head_assets() -> str:
+    """Favicon and build version (read by the header badge) for the page <head>."""
+
+    version = os.getenv("HOTPOT_VERSION", "dev").strip() or "dev"
+    return (
+        '<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">\n'
+        f'<meta name="hotpot-version" content="{html.escape(version)}">\n'
+    )
+
+
 def _restore_environment(previous: dict[str, str | None]) -> None:
     for name, value in previous.items():
         if value is None:
@@ -61,7 +72,7 @@ def dashboard_page(changelog: Path = CHANGELOG) -> str:
     body, body_marker, tail = remainder.rpartition("</body>")
     if not body_marker:
         raise RuntimeError("dashboard template is missing </body>")
-    assets = (
+    assets = head_assets() + (
         '<link rel="stylesheet" href="/static/observability.css">\n'
         '<script src="/static/security.js"></script>\n'
     ) + (WHATS_NEW_ASSET if changelog.is_file() else "")
@@ -73,6 +84,10 @@ def dashboard_page(changelog: Path = CHANGELOG) -> str:
 
 
 DASHBOARD_HTML = dashboard_page()
+
+
+async def favicon_redirect(_request: web.Request) -> web.Response:
+    raise web.HTTPMovedPermanently("/static/favicon.svg")
 
 
 class DashboardApplication(TransactionalProductionDashboard):
@@ -425,6 +440,7 @@ def build_app() -> web.Application:
     app.on_startup.append(dashboard.startup)
     app.on_cleanup.append(dashboard.shutdown)
     app.router.add_static("/static/", STATIC_DIR, show_index=False)
+    app.router.add_get("/favicon.ico", favicon_redirect)
     app.router.add_get("/", dashboard.index)
     app.router.add_get("/health", dashboard.health)
     app.router.add_get("/api/session", dashboard.api_session)
