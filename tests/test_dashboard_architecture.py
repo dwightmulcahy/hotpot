@@ -75,5 +75,34 @@ class WhatsNewTests(unittest.TestCase):
         self.assertTrue((server.STATIC_DIR / "whats-new.js").is_file())
 
 
+class BrandingTests(unittest.TestCase):
+    def test_favicon_and_version_badge(self) -> None:
+        import os
+        import tempfile
+        from unittest import mock
+
+        from dashboard import server
+
+        with mock.patch.dict(os.environ, {"HOTPOT_VERSION": "v1.2.3<x>"}):
+            with tempfile.TemporaryDirectory() as tmp:
+                page = server.dashboard_page(Path(tmp) / "missing.json")
+        head = page[: page.index("</head>")]
+        self.assertIn('<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">', head)
+        self.assertIn('<meta name="hotpot-version" content="v1.2.3&lt;x&gt;">', head)
+        self.assertIn('id="appVersion" class="app-version" type="button" data-whats-new', page)
+        self.assertTrue((server.STATIC_DIR / "favicon.svg").is_file())
+
+    def test_favicon_ico_redirects(self) -> None:
+        import asyncio
+
+        from aiohttp import web
+
+        from dashboard import server
+
+        with self.assertRaises(web.HTTPMovedPermanently) as raised:
+            asyncio.run(server.favicon_redirect(None))  # type: ignore[arg-type]
+        self.assertEqual(raised.exception.location, "/static/favicon.svg")
+
+
 if __name__ == "__main__":
     unittest.main()

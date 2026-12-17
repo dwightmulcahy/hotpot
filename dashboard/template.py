@@ -9,7 +9,7 @@ PRODUCTION_HTML = r'''<!doctype html>
 <style>
 :root{color-scheme:dark;--bg:#0d1016;--surface:#121720;--surface-2:#171d28;--surface-3:#1b2230;--line:#283140;--line-soft:#202734;--text:#e9edf3;--muted:#8e99aa;--faint:#657184;--good:#78c7a3;--good-bg:#14251f;--warn:#d6ad62;--warn-bg:#2a2215;--bad:#dc7f86;--bad-bg:#2c191d;--info:#84aee8;--info-bg:#162235;--shadow:0 18px 50px rgba(0,0,0,.18)}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-size:14px;line-height:1.45}button,input,select{font:inherit}a{color:var(--info);text-decoration:none}a:hover{text-decoration:underline}code{color:#d6deea;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.muted{color:var(--muted)}.faint{color:var(--faint)}.good{color:var(--good)}.warn{color:var(--warn)}.danger{color:var(--bad)}
-.shell{min-height:100vh}.topbar{position:sticky;top:0;z-index:30;background:rgba(13,16,22,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line-soft)}.topbar-inner{max-width:1540px;margin:auto;padding:17px 26px 0}.brandline{display:flex;align-items:center;justify-content:space-between;gap:18px}.brand{display:flex;align-items:center;gap:12px;min-width:0}.brand-mark{display:grid;place-items:center;width:38px;height:38px;border:1px solid var(--line);border-radius:11px;background:var(--surface);font-size:20px}.title{font-size:22px;font-weight:760;letter-spacing:-.02em}.subtitle{font-size:12px;color:var(--muted);margin-top:1px}.header-state{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.status-chip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:999px;padding:6px 10px;background:var(--surface);font-size:12px;color:var(--muted);white-space:nowrap}.status-chip .dot{width:7px;height:7px;margin:0}.status-chip.ready{color:var(--good);border-color:#2e5547;background:var(--good-bg)}.status-chip.alert{color:var(--warn);border-color:#5b4725;background:var(--warn-bg)}.status-chip.bad{color:var(--bad);border-color:#66353b;background:var(--bad-bg)}
+.shell{min-height:100vh}.topbar{position:sticky;top:0;z-index:30;background:rgba(13,16,22,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line-soft)}.topbar-inner{max-width:1540px;margin:auto;padding:17px 26px 0}.brandline{display:flex;align-items:center;justify-content:space-between;gap:18px}.brand{display:flex;align-items:center;gap:12px;min-width:0}.brand-mark{display:grid;place-items:center;width:38px;height:38px;border:1px solid var(--line);border-radius:11px;background:var(--surface);font-size:20px}.title{font-size:22px;font-weight:760;letter-spacing:-.02em}.title-row{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.app-version{appearance:none;border:1px solid var(--line);border-radius:999px;padding:2px 8px;background:var(--surface);color:var(--muted);font:600 11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap}button.app-version{cursor:pointer}button.app-version:hover,button.app-version:focus-visible{color:var(--text);border-color:#4c6282;outline:none}.subtitle{font-size:12px;color:var(--muted);margin-top:1px}.header-state{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}.status-chip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:999px;padding:6px 10px;background:var(--surface);font-size:12px;color:var(--muted);white-space:nowrap}.status-chip .dot{width:7px;height:7px;margin:0}.status-chip.ready{color:var(--good);border-color:#2e5547;background:var(--good-bg)}.status-chip.alert{color:var(--warn);border-color:#5b4725;background:var(--warn-bg)}.status-chip.bad{color:var(--bad);border-color:#66353b;background:var(--bad-bg)}
 .tabs{display:flex;gap:4px;margin-top:15px;overflow:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tab{appearance:none;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);padding:10px 13px 11px;cursor:pointer;font-weight:650;white-space:nowrap}.tab:hover{color:var(--text)}.tab.active{color:var(--text);border-bottom-color:var(--info)}
 main{max-width:1540px;margin:auto;padding:22px 26px 42px}.view{display:none}.view.active{display:block}.view-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:14px}.view-title{font-size:20px;font-weight:720;margin:0}.view-note{font-size:12px;color:var(--muted)}
 .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px}.metric-card,.panel{background:var(--surface);border:1px solid var(--line-soft);border-radius:12px;box-shadow:var(--shadow)}.metric-card{padding:15px 16px;min-height:112px;display:flex;flex-direction:column;justify-content:space-between}.metric-label{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.07em;font-weight:700}.metric-value{font-size:31px;line-height:1;font-weight:760;letter-spacing:-.035em;margin:8px 0 5px}.metric-sub{font-size:12px;color:var(--muted)}.metric-card.attention .metric-value{color:var(--warn)}.metric-card.enforced .metric-value{color:var(--good)}.metric-card.degraded .metric-value{color:var(--bad)}
@@ -33,12 +33,11 @@ main{max-width:1540px;margin:auto;padding:22px 26px 42px}.view{display:none}.vie
 <header class="topbar">
   <div class="topbar-inner">
     <div class="brandline">
-      <div class="brand"><div class="brand-mark">🔥</div><div><div class="title">Hotpot</div><div class="subtitle">Cross-app threat intelligence & response</div></div></div>
+      <div class="brand"><div class="brand-mark">🔥</div><div><div class="title-row"><div class="title">Hotpot</div><button id="appVersion" class="app-version" type="button" data-whats-new hidden></button></div><div class="subtitle">Cross-app threat intelligence & response</div></div></div>
       <div class="header-state">
         <span id="healthBadge" class="status-chip"><span class="dot ok"></span>Loading health</span>
         <button id="cloudflareBadge" class="status-chip" data-jump="enforcement" type="button">Cloudflare loading</button>
         <span id="updated" class="status-chip">Loading…</span>
-        <button class="status-chip" data-whats-new type="button" hidden>What's new</button>
       </div>
     </div>
     <nav class="tabs" aria-label="Dashboard sections">
@@ -315,6 +314,15 @@ document.getElementById('threatSearch').addEventListener('input',renderThreatTab
 window.addEventListener('hashchange',()=>showView(viewName(),{updateHash:false}));
 let initial=viewName();if(!location.hash){try{const saved=localStorage.getItem('hotpot:view');if(['overview','threats','enforcement','network','operations'].includes(saved))initial=saved}catch(e){}}showView(initial,{updateHash:!!location.hash});
 load();setInterval(load,15000);setInterval(updateCountdowns,30000);
+</script>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+  const b=document.getElementById('appVersion'),m=document.querySelector('meta[name="hotpot-version"]');
+  const raw=(m?.content||'').trim();if(!b||!raw)return;
+  const label=/^\d/.test(raw)?'v'+raw:raw;b.textContent=label;b.hidden=false;
+  if(window.WhatsNew){b.title="What's new in "+label;b.setAttribute('aria-label','Version '+label+", what's new")}
+  else{b.removeAttribute('data-whats-new');b.disabled=true;b.title='Version '+label}
+});
 </script>
 </body>
 </html>'''
