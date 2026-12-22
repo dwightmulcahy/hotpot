@@ -73,7 +73,7 @@ class CloudflareEnforcer(PooledWAFMixin, IPAccessMixin, _LegacyEnforcer):
     def _uses_ip_access_rule(recommendation: dict[str, Any]) -> bool:
         return (
             str(recommendation.get("action") or "") == "recommend_long_block"
-            and str(recommendation.get("target_type") or "") == "ip"
+            and str(recommendation.get("target_type") or "") in {"ip", "ip_range"}
         )
 
     @staticmethod

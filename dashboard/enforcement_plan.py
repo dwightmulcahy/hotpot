@@ -8,7 +8,7 @@ from .cloudflare_enforcement import (
     CloudflareConfig,
     build_expression,
 )
-from .cloudflare_ip_access import access_target
+from .cloudflare_ip_access import access_expression, access_target
 from .cloudflare_pool import pool_definition, pool_expression
 
 
@@ -48,7 +48,7 @@ def build_enforcement_plan(
         target = config.targets[instance_id]
         by_zone.setdefault(target.zone_id, set()).update(target.hosts)
 
-    long_ip = action == "recommend_long_block" and target_type == "ip"
+    long_ip = action == "recommend_long_block" and target_type in {"ip", "ip_range"}
     pooled_ip = (
         action in {"recommend_challenge", "recommend_block"}
         and target_type == "ip"
@@ -60,7 +60,7 @@ def build_enforcement_plan(
             raise ValueError(
                 "HOTPOT_CLOUDFLARE_ACCOUNT_ID is required for account-wide long blocks"
             )
-        _, normalized = access_target(target_value)
+        access_kind, normalized = access_target(target_value)
         all_hosts = sorted(
             {
                 host
@@ -76,10 +76,14 @@ def build_enforcement_plan(
                 "action": "block",
                 "provider": IP_ACCESS_PROVIDER,
                 "scope": "account",
-                "expression": f"ip.src eq {normalized}",
+                "expression": access_expression(normalized),
                 "ref": None,
                 "expected_effect": (
-                    "Cloudflare account-wide IP Access block across every zone "
+                    "Cloudflare account-wide IP Access block of the whole range "
+                    + normalized
+                    + " across every zone in the configured Cloudflare account"
+                    if access_kind == "ip_range"
+                    else "Cloudflare account-wide IP Access block across every zone "
                     "in the configured Cloudflare account"
                 ),
             }
