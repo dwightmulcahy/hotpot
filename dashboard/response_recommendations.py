@@ -14,6 +14,9 @@ from .network_intelligence import NetworkIntelligenceStore
 
 
 POLICY_VERSION = 1
+# Recommendations aggregated over an address range (see range_blocks.py) use
+# this actor-key prefix; they are not derived from a single active attacker.
+RANGE_ACTOR_PREFIX = "range:"
 ACTION_RANK = {
     "observe": 0,
     "watch": 1,
@@ -359,6 +362,13 @@ class ThreatResponseStore(NetworkIntelligenceStore):
             result.append(item)
         return result
 
+    def _decision_suppressed_conn(
+        self, conn: sqlite3.Connection, decision: dict[str, Any], now_iso: str
+    ) -> bool:
+        """Hook: True when existing enforcement already covers this decision."""
+
+        return False
+
     @staticmethod
     def _recommendation_from_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         item = dict(row)
@@ -418,6 +428,9 @@ class ThreatResponseStore(NetworkIntelligenceStore):
                     (actor_key,),
                 ).fetchone()
                 if dismissed is not None and str(dismissed["expires_at"]) > now_iso:
+                    continue
+                if self._decision_suppressed_conn(conn, decision, now_iso):
+                    desired.discard(actor_key)
                     continue
 
                 pending = conn.execute(
@@ -489,7 +502,10 @@ class ThreatResponseStore(NetworkIntelligenceStore):
                 "WHERE status = 'pending'"
             ).fetchall()
             for row in pending_rows:
-                if str(row["actor_key"]) not in desired:
+                key = str(row["actor_key"])
+                if key.startswith(RANGE_ACTOR_PREFIX):
+                    continue  # managed by the range-block pass
+                if key not in desired:
                     conn.execute(
                         "UPDATE response_recommendations SET status = 'expired', updated_at = ? "
                         "WHERE recommendation_id = ?",

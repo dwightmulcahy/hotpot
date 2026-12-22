@@ -44,12 +44,43 @@ def parse_access_notes(notes: str | None) -> dict[str, str]:
     return result
 
 
+# Cloudflare IP Access Rules accept only these range sizes.
+ACCESS_RANGE_PREFIXES = {4: frozenset({16, 24}), 6: frozenset({32, 48, 64})}
+
+
 def access_target(value: str) -> tuple[str, str]:
+    """Cloudflare IP Access configuration (target, value) for an IP or CIDR range."""
+
+    raw = str(value or "").strip()
+    if "/" in raw:
+        try:
+            network = ipaddress.ip_network(raw, strict=False)
+        except ValueError as exc:
+            raise CloudflareEnforcementError("invalid IP range enforcement target") from exc
+        if network.prefixlen == network.max_prefixlen:
+            return access_target(str(network.network_address))
+        if network.prefixlen not in ACCESS_RANGE_PREFIXES[network.version]:
+            allowed = ", ".join(
+                f"/{value}" for value in sorted(ACCESS_RANGE_PREFIXES[network.version])
+            )
+            raise CloudflareEnforcementError(
+                f"Cloudflare IP Access ranges must be {allowed} for IPv{network.version}"
+            )
+        return ("ip_range", network.with_prefixlen)
     try:
-        address = ipaddress.ip_address(value)
+        address = ipaddress.ip_address(raw)
     except ValueError as exc:
         raise CloudflareEnforcementError("invalid IP enforcement target") from exc
     return ("ip" if address.version == 4 else "ip6", address.compressed)
+
+
+def access_expression(value: str) -> str:
+    """Human-readable filter equivalent of an IP Access target, for display/audit."""
+
+    target, normalized = access_target(value)
+    if target == "ip_range":
+        return f"ip.src in {{{normalized}}}"
+    return f"ip.src eq {normalized}"
 
 
 class IPAccessMixin:
@@ -245,7 +276,7 @@ class IPAccessMixin:
                     ruleset_id="",
                     rule_id=rule_id,
                     action="block",
-                    expression=f"ip.src eq {normalized}",
+                    expression=access_expression(normalized),
                     hosts=all_hosts,
                     ref=f"hotpot_ip_{recommendation_id[:16]}_account",
                     reused=reused,
@@ -334,7 +365,7 @@ class IPAccessMixin:
                     ruleset_id="",
                     rule_id=rule_id,
                     action="block",
-                    expression=f"ip.src eq {normalized}",
+                    expression=access_expression(normalized),
                     hosts=hosts,
                     ref=f"hotpot_ip_{recommendation_id[:16]}_{zone_id[:8]}",
                     reused=reused,

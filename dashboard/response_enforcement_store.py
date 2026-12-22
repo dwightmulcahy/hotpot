@@ -4,12 +4,20 @@ import asyncio
 import ipaddress
 import json
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from .range_blocks import (
+    RangeBlockPolicy,
+    network_from_actor_key,
+    range_candidates,
+    range_safety_reasons,
+)
 from .response_recommendations import (
     ACTION_RANK,
+    RANGE_ACTOR_PREFIX,
     ResponsePolicy,
     ThreatResponseStore,
     decide_response,
@@ -134,6 +142,135 @@ class EnforcementStore(ThreatResponseStore):
                 continue
         return False
 
+    def _range_policy(self) -> RangeBlockPolicy:
+        policy = getattr(self, "range_policy", None)
+        if not isinstance(policy, RangeBlockPolicy):
+            policy = RangeBlockPolicy.from_env()
+            self.range_policy = policy
+        return policy
+
+    @staticmethod
+    def _active_range_networks_conn(conn: sqlite3.Connection) -> list[Any]:
+        networks = []
+        for row in conn.execute(
+            "SELECT actor_key FROM response_recommendations "
+            "WHERE target_type = 'ip_range' AND status IN ('approved', 'applied')"
+        ).fetchall():
+            network = network_from_actor_key(str(row["actor_key"] or ""))
+            if network is not None:
+                networks.append(network)
+        return networks
+
+    def _decision_suppressed_conn(
+        self, conn: sqlite3.Connection, decision: dict[str, Any], now_iso: str
+    ) -> bool:
+        if str(decision.get("target_type") or "") != "ip":
+            return False
+        try:
+            address = ipaddress.ip_address(str(decision.get("target_value") or ""))
+        except ValueError:
+            return False
+        return any(
+            address.version == network.version and address in network
+            for network in self._active_range_networks_conn(conn)
+        )
+
+    def _sync_range_recommendations_conn(
+        self,
+        conn: sqlite3.Connection,
+        policy: ResponsePolicy,
+        apps: list[dict[str, Any]],
+        now: datetime,
+    ) -> None:
+        now_iso = now.isoformat()
+        safety = self.safety_context_from_apps(apps)
+        candidates = (
+            range_candidates(
+                conn,
+                now=now,
+                policy=self._range_policy(),
+                allow_cidrs=safety.allow_cidrs,
+                trusted_proxy_cidrs=safety.trusted_proxy_cidrs,
+            )
+            if policy.enabled
+            else []
+        )
+        desired: set[str] = set()
+        for decision in candidates:
+            actor_key = str(decision["actor_key"])
+            active = conn.execute(
+                "SELECT 1 FROM response_recommendations WHERE actor_key = ? "
+                "AND status IN ('approved', 'applied') LIMIT 1",
+                (actor_key,),
+            ).fetchone()
+            if active is not None:
+                continue
+            dismissed = conn.execute(
+                "SELECT expires_at FROM response_recommendations WHERE actor_key = ? "
+                "AND status = 'dismissed' ORDER BY updated_at DESC LIMIT 1",
+                (actor_key,),
+            ).fetchone()
+            if dismissed is not None and str(dismissed["expires_at"]) > now_iso:
+                continue
+            desired.add(actor_key)
+            evidence_json = json.dumps(
+                decision["evidence"], separators=(",", ":"), sort_keys=True
+            )
+            expires_at = (
+                now + timedelta(hours=policy.recommendation_ttl_hours)
+            ).isoformat()
+            pending = conn.execute(
+                "SELECT recommendation_id FROM response_recommendations "
+                "WHERE actor_key = ? AND status = 'pending' LIMIT 1",
+                (actor_key,),
+            ).fetchone()
+            values = (
+                decision["action"],
+                decision["confidence"],
+                now_iso,
+                expires_at,
+                decision["evidence"].get("last_seen"),
+                decision["target_type"],
+                decision["target_value"],
+                decision["duration_hours"],
+                decision["summary"],
+                evidence_json,
+            )
+            if pending is None:
+                conn.execute(
+                    """
+                    INSERT INTO response_recommendations(
+                        action, confidence, updated_at, expires_at, last_seen,
+                        target_type, target_value, duration_hours, summary,
+                        evidence_json, recommendation_id, actor_key, status,
+                        created_at, policy_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1)
+                    """,
+                    (*values, "range_" + uuid.uuid4().hex, actor_key, now_iso),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE response_recommendations
+                    SET action = ?, confidence = ?, updated_at = ?, expires_at = ?,
+                        last_seen = ?, target_type = ?, target_value = ?,
+                        duration_hours = ?, summary = ?, evidence_json = ?
+                    WHERE recommendation_id = ?
+                    """,
+                    (*values, pending["recommendation_id"]),
+                )
+        for row in conn.execute(
+            "SELECT recommendation_id, actor_key FROM response_recommendations "
+            "WHERE status = 'pending' AND actor_key LIKE ?",
+            (RANGE_ACTOR_PREFIX + "%",),
+        ).fetchall():
+            if str(row["actor_key"]) not in desired:
+                conn.execute(
+                    "UPDATE response_recommendations SET status = 'expired', updated_at = ? "
+                    "WHERE recommendation_id = ?",
+                    (now_iso, row["recommendation_id"]),
+                )
+
     @staticmethod
     def _append_audit_conn(
         conn: sqlite3.Connection,
@@ -198,9 +335,11 @@ class EnforcementStore(ThreatResponseStore):
         # any fresh duplicate pending recommendation for an actor whose explicitly
         # approved Cloudflare action is still being applied or is already active.
         super()._sync_response_recommendations_sync(policy, apps)
-        now_iso = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
         conn = self._connect()
         try:
+            self._sync_range_recommendations_conn(conn, policy, apps, now)
             conn.execute(
                 """
                 UPDATE response_recommendations AS pending
@@ -303,6 +442,10 @@ class EnforcementStore(ThreatResponseStore):
                 raise ValueError("only pending recommendations can be approved")
 
             actor_key = str(recommendation["actor_key"])
+            if actor_key.startswith(RANGE_ACTOR_PREFIX):
+                return self._approve_range_conn(
+                    conn, recommendation_id, actor_key, safety, now
+                )
             actor = next(
                 (
                     value
@@ -414,6 +557,144 @@ class EnforcementStore(ThreatResponseStore):
                 if updated is not None
                 else None
             )
+        finally:
+            conn.close()
+
+    def _approve_range_conn(
+        self,
+        conn: sqlite3.Connection,
+        recommendation_id: str,
+        actor_key: str,
+        safety: Any,
+        now: datetime,
+    ) -> dict[str, Any] | None:
+        network = network_from_actor_key(actor_key)
+        if network is None:
+            raise ValueError("range recommendation has an invalid range")
+        reasons = range_safety_reasons(
+            network, safety.allow_cidrs, safety.trusted_proxy_cidrs
+        )
+        if reasons:
+            raise ValueError("range is now safety-excluded: " + "; ".join(reasons))
+        candidates = range_candidates(
+            conn,
+            now=now,
+            policy=self._range_policy(),
+            allow_cidrs=safety.allow_cidrs,
+            trusted_proxy_cidrs=safety.trusted_proxy_cidrs,
+            only=network,
+        )
+        if not candidates:
+            raise ValueError(
+                "range no longer has enough attacking IPs to justify a range block"
+            )
+        decision = candidates[0]
+        evidence = decision["evidence"]
+        if not evidence.get("instance_ids"):
+            raise ValueError("no protected application activity remains for this range")
+        now_iso = now.isoformat()
+        duration_hours = max(1, int(decision["duration_hours"]))
+        enforcement_expires_at = (now + timedelta(hours=duration_hours)).isoformat()
+        conn.execute(
+            """
+            UPDATE response_recommendations
+            SET status = 'approved', action = ?, confidence = ?, updated_at = ?,
+                approved_at = ?, enforcement_expires_at = ?, last_seen = ?,
+                target_type = ?, target_value = ?, duration_hours = ?, summary = ?,
+                evidence_json = ?, enforcement_error = NULL,
+                enforcement_rules_json = '[]', removal_attempts = 0,
+                last_removal_attempt_at = NULL, reconciliation_status = NULL,
+                reconciliation_detail_json = '{}', last_reconciled_at = NULL
+            WHERE recommendation_id = ? AND status = 'pending'
+            """,
+            (
+                decision["action"],
+                decision["confidence"],
+                now_iso,
+                now_iso,
+                enforcement_expires_at,
+                evidence.get("last_seen"),
+                decision["target_type"],
+                decision["target_value"],
+                duration_hours,
+                decision["summary"],
+                json.dumps(evidence, separators=(",", ":"), sort_keys=True),
+                recommendation_id,
+            ),
+        )
+        # Per-IP recommendations inside the range are covered by it now.
+        for row in conn.execute(
+            "SELECT recommendation_id, target_value FROM response_recommendations "
+            "WHERE status = 'pending' AND target_type = 'ip'"
+        ).fetchall():
+            try:
+                address = ipaddress.ip_address(str(row["target_value"] or ""))
+            except ValueError:
+                continue
+            if address.version == network.version and address in network:
+                conn.execute(
+                    "UPDATE response_recommendations SET status = 'expired', updated_at = ? "
+                    "WHERE recommendation_id = ?",
+                    (now_iso, row["recommendation_id"]),
+                )
+        self._append_audit_conn(
+            conn,
+            recommendation_id=recommendation_id,
+            actor_key=actor_key,
+            event_type="approved",
+            status="approved",
+            message=f"Approved range block of {decision['target_value']} for {duration_hours} hours",
+            details={
+                "action": decision["action"],
+                "duration_hours": duration_hours,
+                "target_type": "ip_range",
+                "target_value": decision["target_value"],
+                "member_ips": evidence.get("member_ips"),
+                "instance_ids": evidence["instance_ids"],
+                "enforcement_expires_at": enforcement_expires_at,
+            },
+            created_at=now_iso,
+        )
+        conn.commit()
+        updated = conn.execute(
+            "SELECT * FROM response_recommendations WHERE recommendation_id = ?",
+            (recommendation_id,),
+        ).fetchone()
+        return self._recommendation_from_row(updated) if updated is not None else None
+
+    async def applied_ip_recommendations_in_range(
+        self, cidr: str, *, exclude_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Applied single-IP enforcement covered by ``cidr`` (superseded by a range rule)."""
+
+        async with self.lock:
+            return await asyncio.to_thread(
+                self._applied_ip_recommendations_in_range_sync, cidr, exclude_id
+            )
+
+    def _applied_ip_recommendations_in_range_sync(
+        self, cidr: str, exclude_id: str | None
+    ) -> list[dict[str, Any]]:
+        try:
+            network = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            return []
+        conn = self._connect()
+        try:
+            result = []
+            for row in conn.execute(
+                "SELECT * FROM response_recommendations "
+                "WHERE status = 'applied' AND target_type = 'ip'"
+            ).fetchall():
+                if exclude_id and str(row["recommendation_id"]) == exclude_id:
+                    continue
+                try:
+                    address = ipaddress.ip_address(str(row["target_value"] or ""))
+                except ValueError:
+                    continue
+                if address.version == network.version and address in network:
+                    result.append(self._recommendation_from_row(row))
+            return result
         finally:
             conn.close()
 
@@ -643,6 +924,8 @@ class EnforcementStore(ThreatResponseStore):
                     message=(
                         "Cloudflare enforcement removed manually"
                         if reason == "manual_remove"
+                        else "Cloudflare enforcement removed: superseded by a range block"
+                        if reason == "superseded_by_range"
                         else "Cloudflare enforcement removed at expiry"
                     ),
                     details={"reason": reason},

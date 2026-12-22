@@ -159,7 +159,59 @@ class TransactionalProductionDashboard(ProductionDashboard):
             status="applied",
             details={"rules": rules},
         )
-        return applied or recommendation
+        result = applied or recommendation
+        if (
+            result.get("status") == "applied"
+            and str(result.get("target_type") or "") == "ip_range"
+        ):
+            result = dict(result)
+            result["superseded"] = await self._remove_superseded_ip_rules(result)
+        return result
+
+    async def _remove_superseded_ip_rules(
+        self, range_recommendation: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Delete per-IP enforcement now covered by a verified range block.
+
+        Runs inside the Cloudflare mutation lock held by ``_apply_one``. A failed
+        removal leaves that per-IP rule applied (it still expires on schedule)."""
+
+        finder = getattr(self.store, "applied_ip_recommendations_in_range", None)
+        if finder is None:
+            return []
+        range_id = str(range_recommendation.get("recommendation_id") or "")
+        cidr = str(range_recommendation.get("target_value") or "")
+        results: list[dict[str, Any]] = []
+        for member in await finder(cidr, exclude_id=range_id):
+            member_id = str(member.get("recommendation_id") or "")
+            try:
+                errors = await self._cloudflare_enforcer().remove(
+                    list(member.get("enforcement_rules") or [])
+                )
+            except Exception as exc:
+                errors = [{"error": f"{type(exc).__name__}: {exc}"}]
+            await self.store.mark_removal_result(
+                member_id, errors, reason="superseded_by_range"
+            )
+            await self._record_transaction_audit(
+                event_type="cloudflare_superseded_by_range",
+                message=(
+                    f"Per-IP enforcement for {member.get('target_value')} "
+                    f"{'could not be removed' if errors else 'removed'}: "
+                    f"covered by range block {cidr}"
+                ),
+                recommendation_id=member_id or None,
+                status="applied" if errors else "removed",
+                details={"range_recommendation_id": range_id, "errors": errors},
+            )
+            results.append(
+                {
+                    "recommendation_id": member_id,
+                    "target_value": member.get("target_value"),
+                    "removed": not errors,
+                }
+            )
+        return results
 
     async def _maybe_reconcile_cloudflare(
         self, *, force: bool = False

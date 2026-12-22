@@ -178,6 +178,32 @@ HOTPOT_RESPONSE_RECOMMENDATION_TTL_HOURS=24
 HOTPOT_RESPONSE_DISMISS_HOURS=24
 ```
 
+### Range blocks (L5)
+
+Scanners often rotate through many addresses in one hosting provider's block. When
+at least `HOTPOT_RANGE_BLOCK_MIN_IPS` (default 3) distinct IPs in the same /24
+(IPv4) or /48 (IPv6) have each received a block or long-block recommendation within
+`HOTPOT_RANGE_BLOCK_WINDOW_DAYS` (default 7; dismissed recommendations do not
+count), Hotpot raises one **Range block** recommendation for the whole range
+(actor key `range:<cidr>`), listing the member IPs.
+
+- Approval creates a single account-wide Cloudflare IP Access rule
+  (`configuration.target = ip_range`) for `HOTPOT_RANGE_BLOCK_HOURS` (default 168),
+  verifies it, then deletes the applied per-IP Hotpot rules inside the range.
+- While the range block is active, no new per-IP recommendations are raised for
+  addresses inside it.
+- Ranges that overlap an allowlist or trusted-proxy CIDR, or contain the shared
+  Cloudflare Worker address, are never recommended; approval re-checks this.
+- Range blocks are never automated. Set `HOTPOT_RANGE_BLOCK_ENABLED=false` to turn
+  the rollup off.
+
+```dotenv
+HOTPOT_RANGE_BLOCK_ENABLED=true
+HOTPOT_RANGE_BLOCK_MIN_IPS=3
+HOTPOT_RANGE_BLOCK_WINDOW_DAYS=7
+HOTPOT_RANGE_BLOCK_HOURS=168
+```
+
 Guarded automatic-response settings:
 
 ```dotenv

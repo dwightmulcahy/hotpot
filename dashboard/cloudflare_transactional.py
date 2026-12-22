@@ -16,7 +16,7 @@ from .cloudflare_enforcement import (
     _parse_iso,
     build_expression,
 )
-from .cloudflare_ip_access import access_notes, access_target
+from .cloudflare_ip_access import access_expression, access_notes, access_target
 from .cloudflare_pool import pool_definition
 
 
@@ -138,7 +138,7 @@ class TransactionalCloudflareEnforcer(CloudflareEnforcer):
                     ruleset_id="",
                     rule_id=str(current.get("id") or ""),
                     action="block",
-                    expression=f"ip.src eq {target_value}",
+                    expression=access_expression(target_value),
                     hosts=all_hosts,
                     ref=f"hotpot_ip_{recommendation_id[:16]}_account",
                     reused=True,
