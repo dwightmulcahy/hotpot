@@ -378,3 +378,60 @@ restore an earlier configuration without having to reconstruct credential files.
 
 That fallback is intentional for migration and rollback. It should not be treated as
 the preferred multi-app configuration after the registry cutover is complete.
+
+
+## Optional version 2 desired deployment metadata
+
+Set `schema_version = 2` at the top of the TOML to opt into the versioned
+desired-state model. Existing unversioned registries remain version 1; their
+fields, QNAP migration output and legacy environment fallback are unchanged.
+Version 2 entries may continue to omit desired metadata.
+
+For example, the following tables belong to an existing `[[apps]]` entry with
+its usual dashboard URL and optional Cloudflare/credential references. Use
+synthetic addresses here; determine your own actual network settings separately.
+
+```toml
+[apps.deployment]
+service = "hotpot-demo"
+
+[apps.deployment.desired]
+project = "demo"
+backend_service = "web"
+backend_protocol = "http"
+backend_port = 8080
+network = "demo-net"
+backend_address = "172.20.0.25" # optional; omit for service-name routing
+workers = ["worker"]            # optional services in the same project
+health_path = "/health"         # optional, defaults to /
+tunnel_id = "example-tunnel"    # only with a trusted-proxy listener and Cloudflare target
+
+[[apps.deployment.desired.listeners]]
+address = "192.0.2.10"
+port = 8120
+ingress = "lan"
+cidrs = ["192.0.2.0/24"]
+
+[[apps.deployment.desired.listeners]]
+address = "127.0.0.1"
+port = 18120
+ingress = "trusted-proxy"
+```
+
+This version accepts explicit LAN listeners with scoped same-family CIDRs and
+loopback trusted-proxy listeners with a tunnel reference, including mixed
+ingress via distinct listeners. Wildcard bindings are deliberately unsupported.
+The loader validates identifiers, endpoints, worker/core separation, tunnel
+references and conflicting addresses, ports, service references and Cloudflare
+hostnames. Unexpected fields in desired/listener tables are rejected without
+echoing contents. Do not place credentials, container environment variables,
+arbitrary URLs or commands in desired metadata; keep scoped credential references
+in the existing credentials table.
+
+These fields are **desired metadata only**, not observed Docker state or proof of
+isolation; they do not change the currently running proxy, dashboard or firewall.
+Compose remains authoritative for actual traffic wiring and application-owned
+settings. The future host-side planner must independently resolve project,
+service, network and dependency references, verify effective configuration, and
+check the real network/port allocation before applying anything. Version 2 is
+not itself a Compose migration or deployment approval.

@@ -10,12 +10,12 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-ROOTS = {"hotpot", "dashboard", "scripts"}
+ROOTS = {"hotpot", "dashboard", "scripts", "hotpot_common"}
 
 
 def production(path):
     parts = PurePosixPath(path).parts
-    return bool(parts and parts[0] in ROOTS and path.endswith(".py"))
+    return path == "sitecustomize.py" or bool(parts and parts[0] in ROOTS and path.endswith(".py"))
 
 
 def git(*args):
