@@ -6,7 +6,7 @@ import re
 import threading
 from types import MappingProxyType
 
-from hotpot.management_broker import Artifact, Broker, Peer, Refused, canonical, parse_request
+from hotpot.management_broker import Broker, Peer, Refused, canonical, parse_request
 from hotpot.management_journal import DurableApprovals
 
 _HASH = re.compile(r"[a-f0-9]{64}")
