@@ -90,5 +90,43 @@ class ClientIPResolverTests(unittest.TestCase):
                          "peer-invalid-x-forwarded-for")
 
 
+    def test_mapped_addresses_and_cidrs_use_canonical_identity(self):
+        from hotpot.network import ClientIPResolver
+
+        with self.assertRaisesRegex(RuntimeError, "canonical IPv4 CIDR"):
+            ClientIPResolver("cloudflare", ("::ffff:172.30.0.10/128",))
+        with self.assertRaisesRegex(RuntimeError, "canonical IPv4 CIDR"):
+            Allowlist(("::ffff:0:0/96",))
+        mapped = ClientIPResolver("cloudflare", ("172.30.0.10/32",))
+        identity = mapped.resolve("::ffff:172.30.0.10",
+                                  {"CF-Connecting-IP": "::ffff:203.0.113.1"})
+        self.assertEqual(identity.proxy_ip, "172.30.0.10")
+        self.assertEqual(identity.client_ip, "203.0.113.1")
+        self.assertTrue(identity.trusted_proxy)
+        self.assertFalse(mapped.resolve("::ffff:172.30.0.11", {}).trusted_proxy)
+        self.assertTrue(Allowlist(("192.0.2.0/24",)).contains("::ffff:192.0.2.4"))
+        self.assertFalse(Allowlist(("::/0",)).contains("::ffff:192.0.2.4"))
+        self.assertFalse(Allowlist(("fe80::/10",)).contains("fe80::1%eth0"))
+        direct = ClientIPResolver("direct", ("172.30.0.10/32",))
+        self.assertFalse(direct.resolve("::ffff:172.30.0.10",
+                                       {"CF-Connecting-IP": "203.0.113.2"}).trusted_proxy)
+
+    def test_connection_nominated_identity_is_not_end_to_end(self):
+        from multidict import CIMultiDict
+        from hotpot.network import ClientIPResolver
+
+        resolver = ClientIPResolver("cloudflare", ("172.30.0.10/32",))
+        headers = CIMultiDict([("Connection", "keep-alive"),
+                               ("Connection", "cf-connecting-ip"),
+                               ("CF-Connecting-IP", "192.0.2.1")])
+        self.assertEqual(resolver.resolve("172.30.0.10", headers).source,
+                         "peer-invalid-cf-connecting-ip")
+        resolver = ClientIPResolver("x-forwarded-for", ("172.30.0.10/32",))
+        self.assertEqual(resolver.resolve(
+            "172.30.0.10",
+            {"Connection": "X-Forwarded-For", "X-Forwarded-For": "192.0.2.1"}
+        ).source, "peer-invalid-x-forwarded-for")
+
+
 if __name__ == "__main__":
     unittest.main()

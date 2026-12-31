@@ -95,6 +95,19 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
+      - name: Validate isolated mixed-ingress Compose model
+        env:
+          APP_IMAGE: synthetic/app:fixture
+          HOTPOT_IMAGE: synthetic/hotpot:fixture
+          LAN_LISTEN_IP: 192.0.2.50
+          APP_LAN_PORT: "8121"
+          CLOUDFLARE_TUNNEL_TOKEN: synthetic-not-a-token
+          LAN_HOTPOT_ADMIN_TOKEN: synthetic-lan-admin
+          CF_HOTPOT_ADMIN_TOKEN: synthetic-tunnel-admin
+        run: |
+          docker compose --env-file /dev/null -f compose.mixed-ingress.example.yml config --format json > /tmp/hotpot-mixed-model.json
+          python tests/check_mixed_ingress_compose.py /tmp/hotpot-mixed-model.json
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

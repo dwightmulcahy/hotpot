@@ -470,3 +470,50 @@ Probe events in this mode include both identities:
 
 The older `HOTPOT_TRUST_FORWARDED_FOR` switch has been replaced by these explicit modes
 because blindly trusting forwarded headers is unsafe.
+### Optional mixed LAN and Cloudflare listeners
+
+A single listener in Cloudflare mode already treats non-trusted TCP peers as
+direct clients. Use it only when the actual proxy peer is distinguishable
+from LAN peers for every request. NAT, a host relay or a shared host-local
+network may make this assumption incorrect. Never trust a whole LAN or Docker
+gateway to compensate for lost peer identity.
+
+For stronger separation, the opt-in [mixed-ingress Compose example](compose.mixed-ingress.example.yml)
+uses two unprivileged Hotpot cores for the same backend: the direct-mode core
+owns the existing LAN address/port and the Cloudflare-mode core has no published
+port and binds only the dedicated tunnel frontend address. Point the tunnel origin
+at `http://hotpot-cloudflare:8080`; only the explicit cloudflared /32 is trusted.
+The backend is not published. Each core has separate writable telemetry, instance
+identity and optional admin token. Review subnet conflicts, actual bind addresses,
+application dependencies and required outbound access before adapting this
+example; an internal backend network may not fit every application. Binding a host
+address is not a substitute for restricting authorized source CIDRs in the host firewall.
+
+On a host-networked QNAP with an existing cloudflared, an equivalent *operator*
+configuration uses two separately configured core containers: LAN
+`HOTPOT_BIND=<existing NAS LAN address>`, `HOTPOT_PORT=<existing LAN port>`,
+`HOTPOT_CLIENT_IP_MODE=direct`, empty trusted CIDRs; tunnel-only
+`HOTPOT_BIND=127.0.0.1`, `HOTPOT_PORT=<different unused local port>`,
+`HOTPOT_CLIENT_IP_MODE=cloudflare`, `HOTPOT_TRUSTED_PROXY_CIDRS=127.0.0.1/32`.
+Use the existing backend URL in each container, separate instance IDs, scoped
+credentials and independent data directories. Override the LAN container
+health check to probe its explicit bind address (the image default probes
+loopback). The loopback listener still trusts **every** process able to
+connect locally: it is not process-level isolation. Prefer the dedicated
+bridge topology when untrusted host-local workloads exist. Verify actual
+peer addresses, firewall ordering, both existing URLs, direct backend denial
+and internal worker access after operator-approved migration; the example
+does not install any rules or open ports automatically.
+
+Identity processing treats IPv4-mapped IPv6 addresses as IPv4. Use canonical
+IPv4 CIDRs in trusted proxy, static allowlist and dynamic allow policies; a
+static mapped IPv6 CIDR is rejected at startup rather than silently widening
+its trust scope. Review any historical dynamic mapped CIDRs before migrating
+them to explicit IPv4 ranges. A header named by any `Connection` field is
+hop-by-hop, not a verified identity or scheme assertion. A Cloudflare Access
+JWT assertion is forwarded only from verified Cloudflare ingress when unique
+and not Connection-nominated; the protected application must still validate
+its signature, issuer, audience and expiry. Unsigned Access identity headers
+and Access service credentials are not forwarded. A direct or generic XFF
+client needing application authentication should use the application's normal
+authentication mechanism instead of Cloudflare-specific identity headers.
