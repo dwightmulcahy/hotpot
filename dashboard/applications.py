@@ -220,6 +220,7 @@ def render(rows, query, status, sort, imported):
 </style></head><body><main>
 <nav aria-label="Dashboard sections"><a href="/">Overview</a> / <span aria-current="page">Applications</span></nav>
 <h1>Applications <small class="muted">Read-only inventory</small></h1>
+<p><a href="/applications/onboard">Plan onboarding</a></p>
 <p>Registration is intended configuration, not verified network protection. A responsive backend probe does not establish isolation. Imported runtime facts are historical observations with no timestamp; collector observations are shown only while recent.</p>
 <p>Discovery inventory: {escape(imported)}.</p>
 <form action="/applications" method="get">
@@ -256,4 +257,7 @@ async def applications(request):
 
 
 def register_application_view(app):
+    from .onboarding import register_onboarding
+
     app.router.add_get("/applications", applications)
+    register_onboarding(app)
