@@ -13,7 +13,7 @@ from .config import Settings
 from .dashboard import render_dashboard
 from .intelligence import classify, escalation_for
 from .logging import EventLogger
-from .network import Allowlist, ClientIdentity, ClientIPResolver, single_header
+from .network import Allowlist, ClientIdentity, ClientIPResolver, connection_tokens, single_header
 from .notifications import Notifier
 from .rules import Rule, RuleEngine
 from .store import IntelligenceStore
@@ -32,12 +32,7 @@ HOP_BY_HOP = {
 
 def clean_headers(headers, *, response: bool = False) -> CIMultiDict:
     out = CIMultiDict()
-    connection_tokens = {
-        token.strip().lower()
-        for key, value in headers.items() if key.lower() == "connection"
-        for token in value.split(",") if token.strip()
-    }
-    blocked = HOP_BY_HOP | connection_tokens
+    blocked = HOP_BY_HOP | connection_tokens(headers)
     for key, value in headers.items():
         if key.lower() in blocked:
             continue
@@ -453,7 +448,7 @@ class Hotpot:
         # Never pass conflicting client assertions through to an application.
         for name in list(set(headers)):
             normalized = name.lower().replace("_", "-")
-            if normalized.startswith(("x-forwarded-", "cf-connecting-", "cf-access-authenticated-")) or normalized in {
+            if normalized.startswith(("x-forwarded-", "cf-connecting-", "cf-access-")) or normalized in {
                 "forwarded", "x-real-ip", "true-client-ip", "cf-worker", "cf-pseudo-ipv4", "cf-visitor",
                 "x-client-ip", "client-ip", "x-cluster-client-ip", "x-original-forwarded-for",
                 "x-original-ip", "x-proxyuser-ip", "x-remote-ip", "x-remote-addr",
@@ -476,6 +471,11 @@ class Hotpot:
             headers["CF-Connecting-IP"] = identity.client_ip
             if identity.worker_zone:
                 headers["CF-Worker"] = identity.worker_zone
+            # Preserve an unambiguous assertion only on verified CF ingress;
+            # the protected app still validates its signature, issuer and audience.
+            access = single_header(request.headers, "CF-Access-Jwt-Assertion").strip()
+            if access and "," not in access:
+                headers["CF-Access-Jwt-Assertion"] = access
         return headers
 
     async def proxy_http(self, request: web.Request) -> web.StreamResponse:

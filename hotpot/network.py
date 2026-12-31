@@ -14,14 +14,20 @@ class NetworkSet:
         networks = []
         for value in cidrs:
             try:
-                networks.append(ipaddress.ip_network(value, strict=False))
+                network = ipaddress.ip_network(value, strict=False)
             except ValueError as exc:
                 raise RuntimeError(f"Invalid {env_name} entry: {value}") from exc
+            # Do not silently reinterpret a configured IPv6 trust/allowlist
+            # as IPv4; require canonical IPv4 CIDRs for consistent policy.
+            if (isinstance(network, ipaddress.IPv6Network)
+                    and network.network_address.ipv4_mapped is not None):
+                raise RuntimeError(f"{env_name} entry must use a canonical IPv4 CIDR: {value}")
+            networks.append(network)
         self.networks = tuple(networks)
 
     def contains(self, ip: str) -> bool:
         try:
-            address = ipaddress.ip_address(ip)
+            address = _canonical_address(ip)
         except ValueError:
             return False
         return any(address.version == network.version and address in network for network in self.networks)
@@ -43,18 +49,36 @@ class ClientIdentity:
     worker_zone: str | None = None
 
 
+def connection_tokens(headers) -> set[str]:
+    """Collect every Connection-nominated hop-by-hop field."""
+    return {
+        token.strip().lower()
+        for key, value in headers.items() if key.lower() == "connection"
+        for token in value.split(",") if token.strip()
+    }
+
+
 def single_header(headers, name: str) -> str:
-    """Return a unique case-insensitive header, or an empty value on ambiguity."""
-    values = [value for key, value in headers.items() if key.lower() == name.lower()]
+    """Return one end-to-end field, or empty on duplication or nomination."""
+    normalized = name.lower()
+    if normalized in connection_tokens(headers):
+        return ""
+    values = [value for key, value in headers.items() if key.lower() == normalized]
     return values[0] if len(values) == 1 else ""
 
 
+def _canonical_address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if "%" in value:
+        raise ValueError("zone-qualified addresses are not proxy identities")
+    address = ipaddress.ip_address(value)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
 def _valid_ip(value: str) -> str | None:
-    candidate = value.strip()
-    if "%" in candidate:
-        return None
     try:
-        return str(ipaddress.ip_address(candidate))
+        return str(_canonical_address(value.strip()))
     except ValueError:
         return None
 

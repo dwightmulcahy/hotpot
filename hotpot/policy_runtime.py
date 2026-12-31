@@ -94,6 +94,9 @@ class PolicyHotpotServer(ProductionDeceptionMixin, HotpotServer):
         # policy only bypasses deception; it never changes forwarding-header trust.
         if not request.path.startswith("/_hotpot/"):
             identity = self.client_identity(request)
+            # Reject invalid proxy identity before dashboard-managed bypass.
+            if identity.source.startswith("peer-invalid-"):
+                raise web.HTTPBadRequest(text="Invalid trusted proxy identity")
             matched = self.policy.allow_match(identity.client_ip)
             if matched is not None:
                 self.stats["policy_allow_bypasses"] += 1

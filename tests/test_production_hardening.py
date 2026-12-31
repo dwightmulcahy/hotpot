@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from hotpot.app import HOTPOT_APP_KEY
 from hotpot.config import Settings
-from hotpot.gateway import build_app
+from hotpot.policy_runtime import build_app
 
 
 class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
@@ -85,6 +85,7 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
             "os.environ",
             {
                 "HOTPOT_PRESERVE_HOST": "true",
+                "HOTPOT_IPVERSE_ENABLED": "false",
                 "HOTPOT_EVENT_RATE_LIMIT_PER_MINUTE": "1",
                 "HOTPOT_EVENT_RATE_LIMIT_BURST": "1",
                 "HOTPOT_VERSION": "v9.9.9",
@@ -157,6 +158,70 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/hello", headers=duplicate)
         self.assertEqual(response.status, 200)
         self.assertEqual(self.upstream_requests[-1]["xfp"], "http")
+
+    async def test_cloudflare_access_and_connection_nomination(self):
+        from multidict import CIMultiDict
+        from hotpot.network import ClientIPResolver
+
+        claims = {"CF-Connecting-IP": "192.0.2.1",
+                  "CF-Access-Jwt-Assertion": "synthetic.assertion.fixture",
+                  "CF-Access-Authenticated-User-Email": "fixture@example.invalid",
+                  "CF-Access-Client-Secret": "synthetic-secret-fixture",
+                  "X-Forwarded-Proto": "https"}
+        await self.client.get("/hello", headers=claims)
+        observed = self.upstream_requests[-1]["headers"]
+        self.assertFalse(any(name.lower().startswith("cf-access-") for name in observed))
+        hotpot = self.server.app[HOTPOT_APP_KEY]
+        hotpot.client_ips = ClientIPResolver("cloudflare", ("127.0.0.1/32",))
+        await self.client.get("/hello", headers=claims)
+        observed = self.upstream_requests[-1]["headers"]
+        self.assertEqual(observed["CF-Access-Jwt-Assertion"], "synthetic.assertion.fixture")
+        self.assertNotIn("CF-Access-Client-Secret", observed)
+        self.assertNotIn("CF-Access-Authenticated-User-Email", observed)
+        for value in ("https,http", "gopher", ""):
+            await self.client.get("/hello", headers={**claims, "X-Forwarded-Proto": value})
+            self.assertEqual(self.upstream_requests[-1]["xfp"], "http")
+        for value in ("synthetic.one.fixture,synthetic.two.fixture", ""):
+            await self.client.get("/hello", headers={**claims, "CF-Access-Jwt-Assertion": value})
+            self.assertNotIn("CF-Access-Jwt-Assertion", self.upstream_requests[-1]["headers"])
+        duplicate = CIMultiDict(claims)
+        duplicate.add("CF-Access-Jwt-Assertion", "synthetic.duplicate.fixture")
+        await self.client.get("/hello", headers=duplicate)
+        self.assertNotIn("CF-Access-Jwt-Assertion", self.upstream_requests[-1]["headers"])
+        await self.client.get("/hello", headers={**claims,
+                                                "Connection": "X-Forwarded-Proto, CF-Access-Jwt-Assertion"})
+        self.assertNotIn("CF-Access-Jwt-Assertion", self.upstream_requests[-1]["headers"])
+        self.assertEqual(self.upstream_requests[-1]["xfp"], "http")
+        response = await self.client.get("/hello", headers={**claims,
+                                                           "Connection": "CF-Connecting-IP"})
+        self.assertEqual(response.status, 400)
+        hotpot.client_ips = ClientIPResolver("x-forwarded-for", ("127.0.0.1/32",))
+        await self.client.get("/hello", headers={**claims, "X-Forwarded-For": "192.0.2.1"})
+        self.assertNotIn("CF-Access-Jwt-Assertion", self.upstream_requests[-1]["headers"])
+
+    async def test_malformed_trusted_peer_cannot_match_dynamic_policy(self):
+        from hotpot.network import ClientIPResolver
+
+        hotpot = self.server.app[HOTPOT_APP_KEY]
+        hotpot.client_ips = ClientIPResolver("cloudflare", ("127.0.0.1/32",))
+        hotpot.policy.apply_snapshot({
+            "schema_version": 1,
+            "instance_id": self.settings.instance_id,
+            "entries": [
+                {"policy_id": "trusted-proxy", "kind": "allow_cidr", "value": "127.0.0.1/32"},
+                {"policy_id": "known-client", "kind": "allow_cidr", "value": "192.0.2.1/32"},
+            ],
+        })
+        allowed = await self.client.get("/.env", headers={"CF-Connecting-IP": "192.0.2.1"})
+        self.assertEqual(allowed.status, 200)
+        self.assertEqual(hotpot.stats["policy_allow_bypasses"], 1)
+        before = len(self.upstream_requests)
+        for claims in ({}, {"CF-Connecting-IP": "malformed"},
+                       {"Connection": "CF-Connecting-IP", "CF-Connecting-IP": "192.0.2.1"}):
+            response = await self.client.get("/.env", headers=claims)
+            self.assertEqual(response.status, 400)
+        self.assertEqual(len(self.upstream_requests), before)
+        self.assertEqual(hotpot.stats["policy_allow_bypasses"], 1)
 
     async def test_websocket_uses_same_identity_boundary(self):
         async with self.client.ws_connect("/hello", headers={
