@@ -1,0 +1,11 @@
+# Read-only firewall snapshots and transaction review
+
+This increment remains entirely offline when testing. `capture_snapshot(run, family)` passes fixed version and filter-table snapshot arguments to an injected trusted runner. It never starts a subprocess or mutates state. A host CLI must implement the runner with a resolved, trusted matching iptables and iptables-save executable pair, no shell, bounded time/output and controlled environment. Unknown versions and native nftables are unsupported. Both legacy and nf_tables **iptables compatibility backend** versions are recognized; a native nftables ruleset is not supported.
+
+The parser requires exactly a complete filter table and rule counters. It preserves raw unknown rules (after tokenization) and normalizes only compiler-compatible options (including the redundant tcp matcher that iptables-save adds). Its counter values are observations, not proof of intended traffic. It does not interpret NAT, bridge netfilter settings, Docker network ownership, unrelated listener routes, or active reachability. Snapshot details are host-local; do not upload them or expose them through the proxy/dashboard.
+
+`review_plan(snapshot, policies, previous_policies=None)` builds a data-only review with exact previous/desired compiler-generated chains and a fingerprint of the observed rules and policies. It requires first-position Docker forwarding hooks; rejects unknown/missing hook parents, existing chain collisions, modified previously approved chains, and any unexpected managed chain references. Operator-managed rules are retained in the snapshot and are never replaced by this model. `validate_freshness` re-compiles the transaction from trusted policy inputs and rejects stale or modified plans. Packet counters are deliberately excluded from the fingerprint. This does not authenticate a plan; a later management CLI must bind it to independent approval and recheck within its locking/transaction boundary.
+
+Only synthetic mocked tests are included. No production firewall query, write, Docker restart, persistence, or rollback was performed. Safe transaction execution and restart reconciliation remain open under #92.
+
+Run `python -m unittest discover -s tests -p test_firewall_snapshot.py -v`.
