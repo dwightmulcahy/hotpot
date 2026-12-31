@@ -13,6 +13,7 @@ from aiohttp import web
 
 from . import runtime as core
 from .api_v1 import register_api_routes
+from .applications import register_application_view
 from .notification_routing import NotificationRoutingPolicy, RoutedInvestigationStore
 from .notifications import NotificationCenter, NotificationConfig
 from .production import PRODUCTION_HTML
@@ -477,6 +478,7 @@ def build_app() -> web.Application:
     )
     app.router.add_post("/api/system-check", dashboard.api_system_check)
     register_api_routes(app, dashboard)
+    register_application_view(app)
     return app
 
 
