@@ -115,9 +115,60 @@ def _compose(value):
                      "services": services}
 
 
+def _observed_metadata(value):
+    _object(value, {"image_id", "image_ref", "working_dir", "compose_files", "role", "app_id",
+                    "managed", "container_ports", "healthcheck", "health_status",
+                    "volume_refs", "network_addresses"})
+    image_id = value["image_id"]
+    if not isinstance(image_id, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        raise ValueError("invalid runtime image identity")
+    working_dir = value["working_dir"]
+    if working_dir is not None:
+        working_dir = _path(working_dir)
+    role = value["role"]
+    if role is not None and (not isinstance(role, str) or role not in ROLES):
+        raise ValueError("invalid observed role")
+    app = value["app_id"]
+    if app is not None:
+        _identifier(app)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", app):
+            raise ValueError("invalid observed application identity")
+    health = value["health_status"]
+    if health not in (None, "healthy", "unhealthy", "starting", "none"):
+        raise ValueError("invalid health status")
+    addresses = {}
+    for entry in _items(value["network_addresses"]):
+        _object(entry, {"network", "ipv4", "ipv6"})
+        name = _identifier(entry["network"])
+        if name in addresses:
+            raise ValueError("duplicate network address entry")
+        normalized = []
+        for version, field in ((4, "ipv4"), (6, "ipv6")):
+            raw = entry[field]
+            if raw is None:
+                normalized.append(None)
+                continue
+            if not isinstance(raw, str) or "%" in raw:
+                raise ValueError("invalid network address")
+            address = ipaddress.ip_address(raw)
+            if address.version != version:
+                raise ValueError("invalid network address family")
+            normalized.append(str(address))
+        addresses[name] = {"network": name, "ipv4": normalized[0], "ipv6": normalized[1]}
+    return {"image_id": image_id, "image_ref": _image(value["image_ref"]),
+            "working_dir": working_dir, "compose_files": _refs(value["compose_files"], _compose_file),
+            "role": role, "app_id": app, "managed": _bool(value["managed"]),
+            "container_ports": sorted(_refs(value["container_ports"], _port)),
+            "healthcheck": _bool(value["healthcheck"]), "health_status": health,
+            "volume_refs": sorted(_refs(value["volume_refs"])),
+            "network_addresses": [entry for _, entry in sorted(addresses.items())]}
+
+
 def _runtime(value, networks):
-    _object(value, {"project", "service", "instance", "running", "network_mode",
-                    "networks", "published"})
+    required = {"project", "service", "instance", "running", "network_mode", "networks", "published"}
+    _object(value, required | {"metadata"}, partial=True)
+    if not required <= value.keys():
+        raise ValueError("missing runtime fields")
     project, service = _identifier(value["project"]), _identifier(value["service"])
     instance = value["instance"]
     if not isinstance(instance, str) or not ID.fullmatch(instance):
@@ -131,10 +182,16 @@ def _runtime(value, networks):
     if set(attached) - networks.keys():
         raise ValueError("unresolved runtime network")
     ports = sorted(_refs(value["published"], _listener))
-    return {"project": project, "service": service, "instance": instance,
-            "running": _bool(value["running"]), "network_mode": mode,
-            "networks": attached, "published": [{"address": host, "port": port}
-                                                for host, port in ports]}
+    result = {"project": project, "service": service, "instance": instance,
+              "running": _bool(value["running"]), "network_mode": mode,
+              "networks": attached, "published": [{"address": host, "port": port}
+                                                  for host, port in ports]}
+    if "metadata" in value:
+        metadata = _observed_metadata(value["metadata"])
+        if {entry["network"] for entry in metadata["network_addresses"]} != set(attached):
+            raise ValueError("network address references disagree")
+        result["metadata"] = metadata
+    return result
 
 
 def discover(document):
@@ -178,13 +235,34 @@ def discover(document):
             reasons.add("missing-compose-projection")
         elif not model["compose_files"] or model["working_dir"] is None:
             reasons.add("missing-compose-references")
+        refs = {(runtime[(project, name)]["metadata"]["working_dir"],
+                 tuple(runtime[(project, name)]["metadata"]["compose_files"]))
+                for name in observed if "metadata" in runtime[(project, name)]}
+        working_dir = model["working_dir"] if model else None
+        compose_files = model["compose_files"] if model else []
+        if len(refs) > 1:
+            reasons.add("conflicting-compose-references")
+        elif refs:
+            observed_dir, observed_files = next(iter(refs))
+            if model is None:
+                working_dir, compose_files = observed_dir, list(observed_files)
+            elif (observed_dir, list(observed_files)) != (working_dir, compose_files):
+                reasons.add("compose-reference-mismatch")
         services = []
         for name in sorted(observed | model_services.keys()):
             declared = model_services.get(name)
             fact = runtime.get((project, name))
+            metadata = fact.get("metadata") if fact else None
             if declared is None:
                 reasons.add("unmapped-runtime-service")
+                if metadata and metadata["app_id"] is not None:
+                    applications.setdefault(metadata["app_id"], []).append(
+                        {"project": project, "service": name, "role": metadata["role"]})
             else:
+                if metadata and ((metadata["role"] is not None and metadata["role"] != declared["role"]) or
+                                 (metadata["app_id"] is not None and metadata["app_id"] != declared["app_id"]) or
+                                 metadata["managed"] != declared["managed"]):
+                    reasons.add("observed-label-mismatch")
                 if set(declared["depends_on"]) - model_services.keys():
                     reasons.add("unresolved-service-dependency")
                 if declared["role"] is None or (declared["role"] in ("backend", "core", "worker") and declared["app_id"] is None):
@@ -198,8 +276,7 @@ def discover(document):
             services.append({"service": name, "declared": declared, "runtime": fact})
         status = "unmanaged" if project == UNMANAGED else "needs-input" if reasons else "candidate"
         result_projects.append({"project": project, "status": status, "reasons": sorted(reasons),
-                                "working_dir": model["working_dir"] if model else None,
-                                "compose_files": model["compose_files"] if model else [],
+                                "working_dir": working_dir, "compose_files": compose_files,
                                 "services": services})
     project_states = {item['project']: item['status'] for item in result_projects}
     app_records = []
