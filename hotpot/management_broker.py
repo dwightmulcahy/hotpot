@@ -106,6 +106,7 @@ class Artifact:
     services: tuple[str, ...]
     public_exposure: bool
     disruptive: bool
+    acceptance_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +146,8 @@ def _artifact(value, enrollment):
         raise Refused("artifact outside enrollment")
     for digest in (value.plan_digest, value.artifact_digest, value.expected_observed):
         _hash(digest)
+    if value.acceptance_digest is not None:
+        _hash(value.acceptance_digest)
     if _services(value.services) != value.services or not set(value.services) <= set(enrollment.services):
         raise Refused("artifact outside service scope")
     if type(value.public_exposure) is not bool or type(value.disruptive) is not bool:
