@@ -11,7 +11,8 @@ Configure the normal `python -m dashboard.main` entrypoint with:
 
 - `HOTPOT_DASHBOARD_SPLIT_STATUS_ONLY=true` (or `1`; default off).
 - `HOTPOT_APP_REGISTRY` referencing a version-2 registry whose every app
-  has explicit two-core ingress records.
+  has explicit mixed or public-only ingress records. A public-only record
+  must explicitly opt in and contain exactly one trusted core.
 - A separate `HOTPOT_DASHBOARD_TOKEN` or its existing file-backed form for
   viewer authentication.
 - `HOTPOT_DASHBOARD_BIND=127.0.0.1` (default) or `::1`; an explicit valid

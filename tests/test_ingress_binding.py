@@ -93,7 +93,8 @@ class IngressBindingTests(unittest.TestCase):
         for address, trust in (("127.0.0.1", ("127.0.0.1/32",)), ("::1", ("::1/128",))):
             listener = replace(self.public_listener, address=address,
                                scope="host", network=None, trusted_peer=None)
-            core = replace(self.public, listener_address=address)
+            core = replace(self.public, listener_address=address, network_mode="host",
+                           bind_address=address, bind_port=listener.port, bind_network=None)
             registry = self.with_desired(listeners=(self.lan_listener, listener),
                                          ingress_cores=(self.lan, core))
             self.assertEqual(resolve_ingress_binding(registry, "example-public").trusted_proxy_cidrs, trust)

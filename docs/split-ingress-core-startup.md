@@ -19,11 +19,14 @@ Each core must explicitly configure:
 The LAN core must use direct client identity, no proxy-peer trust, and
 its separate declared listener; the trusted ingress uses explicit
 Cloudflare identity mode and the exact loopback peer or dedicated
-private-network /32 peer declared by the model. Bind/port values are
-actual listener settings in that core's networking namespace. Do not
-substitute a wildcard container bind for a host address from the
-model: bridge-mode host port publication versus container bind requires
-a separately verified effective Compose representation. No bind or
+private-network /32 peer declared by the model. Bind/port values are actual listener settings in that core's networking
+namespace. For an explicit bridge-mode LAN record, the distinct private
+`bind_address`/`bind_port` are required, not the recorded host publication.
+For host mode or trusted private ingress the actual bind equals the listener.
+Do not substitute wildcards or infer Docker publication; separately verify
+the effective Compose model. Explicit `public_only=true` permits one trusted
+core matching the primary app identity, without a LAN listener or Docker
+host publication. No bind or
 identity mismatch is silently normalized. The upstream is the declared
 shared backend address/service, explicit protocol and port, without
 credentials or alternate path/query/fragment.
