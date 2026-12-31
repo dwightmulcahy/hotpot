@@ -267,7 +267,7 @@ Request bodies and submitted credentials are intentionally **not** stored. Hotpo
 
 ## Client IPs
 
-Hotpot supplies `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto` to the protected application. Some applications must explicitly trust proxy headers before using the original client IP.
+Hotpot supplies `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Host`, and `X-Forwarded-Proto` to the protected application. Some applications must explicitly trust proxy headers before using the original client IP. Incoming identity headers are stripped and canonical values reconstructed for HTTP and WebSocket requests; only a verified Cloudflare peer and valid identity can produce forwarded `CF-Connecting-IP` or `CF-Worker`. Invalid trusted-proxy identity is rejected rather than allowing the proxy address to bypass an allowlist. Duplicate or invalid forwarded scheme values fall back to the local connection scheme. Direct mode ignores all forwarded identity and scheme claims. A trusted TCP peer is an authority: if loopback is trusted, other processes on the host can assert proxy identity. Keep trusted ingress confined to the intended proxy and direct LAN peers outside trusted CIDRs; use isolated listener/network paths if these boundaries cannot be guaranteed. Upstream applications must validate their own authentication credentials and must not trust arbitrary client-supplied headers.
 
 Do **not** enable `HOTPOT_TRUST_FORWARDED_FOR` when Hotpot is directly exposed to the Internet. Otherwise clients can spoof their logged source address.
 
@@ -466,7 +466,7 @@ Probe events in this mode include both identities:
 
 - `direct` — default; always use the TCP peer and ignore forwarding headers.
 - `cloudflare` — trust `CF-Connecting-IP` only from configured trusted proxy CIDRs.
-- `x-forwarded-for` — trust the left-most `X-Forwarded-For` address only from configured trusted proxy CIDRs.
+- `x-forwarded-for` — Walk a single valid `X-Forwarded-For` chain from right to left, trusting only explicitly configured proxy CIDRs. The first untrusted hop is the client; a chain containing only trusted proxy addresses has no independently established client and is rejected.
 
 The older `HOTPOT_TRUST_FORWARDED_FOR` switch has been replaced by these explicit modes
 because blindly trusting forwarded headers is unsafe.

@@ -13,7 +13,7 @@ from .config import Settings
 from .dashboard import render_dashboard
 from .intelligence import classify, escalation_for
 from .logging import EventLogger
-from .network import Allowlist, ClientIdentity, ClientIPResolver
+from .network import Allowlist, ClientIdentity, ClientIPResolver, single_header
 from .notifications import Notifier
 from .rules import Rule, RuleEngine
 from .store import IntelligenceStore
@@ -34,7 +34,8 @@ def clean_headers(headers, *, response: bool = False) -> CIMultiDict:
     out = CIMultiDict()
     connection_tokens = {
         token.strip().lower()
-        for token in headers.get("Connection", "").split(",") if token.strip()
+        for key, value in headers.items() if key.lower() == "connection"
+        for token in value.split(",") if token.strip()
     }
     blocked = HOP_BY_HOP | connection_tokens
     for key, value in headers.items():
@@ -230,6 +231,8 @@ class Hotpot:
             return await self.attacker_api(request)
 
         identity = self.client_identity(request)
+        if identity.source.startswith("peer-invalid-"):
+            raise web.HTTPBadRequest(text="Invalid trusted proxy identity")
         if self.allowlist.contains(identity.client_ip):
             self.stats["allowlisted"] += 1
             if request.headers.get("Upgrade", "").lower() == "websocket":
@@ -447,10 +450,32 @@ class Hotpot:
     def forwarding_headers(self, request: web.Request) -> CIMultiDict:
         headers = clean_headers(request.headers)
         identity = self.client_identity(request)
+        # Never pass conflicting client assertions through to an application.
+        for name in list(set(headers)):
+            normalized = name.lower().replace("_", "-")
+            if normalized.startswith(("x-forwarded-", "cf-connecting-", "cf-access-authenticated-")) or normalized in {
+                "forwarded", "x-real-ip", "true-client-ip", "cf-worker", "cf-pseudo-ipv4", "cf-visitor",
+                "x-client-ip", "client-ip", "x-cluster-client-ip", "x-original-forwarded-for",
+                "x-original-ip", "x-proxyuser-ip", "x-remote-ip", "x-remote-addr",
+                "x-original-host", "x-original-proto", "x-url-scheme", "front-end-https",
+                "x-forwarded", "forwarded-for", "forwarded-for-ip", "x-original-remote-addr",
+                "x-appengine-user-ip", "fastly-client-ip", "x-envoy-external-address",
+                "x-azure-clientip", "x-client-address", "x-original-client-ip",
+            }:
+                headers.popall(name, None)
+        forwarded_proto = request.scheme
+        if identity.trusted_proxy and not identity.source.startswith("peer-invalid-"):
+            candidate = single_header(request.headers, "X-Forwarded-Proto").strip().lower()
+            if candidate in {"http", "https"}:
+                forwarded_proto = candidate
         headers["X-Forwarded-For"] = identity.client_ip
         headers["X-Real-IP"] = identity.client_ip
-        headers["X-Forwarded-Proto"] = request.headers.get("X-Forwarded-Proto", request.scheme)
+        headers["X-Forwarded-Proto"] = forwarded_proto
         headers["X-Forwarded-Host"] = request.host
+        if identity.source in {"cf-connecting-ip", "cf-worker"}:
+            headers["CF-Connecting-IP"] = identity.client_ip
+            if identity.worker_zone:
+                headers["CF-Worker"] = identity.worker_zone
         return headers
 
     async def proxy_http(self, request: web.Request) -> web.StreamResponse:

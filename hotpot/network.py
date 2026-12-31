@@ -43,8 +43,16 @@ class ClientIdentity:
     worker_zone: str | None = None
 
 
+def single_header(headers, name: str) -> str:
+    """Return a unique case-insensitive header, or an empty value on ambiguity."""
+    values = [value for key, value in headers.items() if key.lower() == name.lower()]
+    return values[0] if len(values) == 1 else ""
+
+
 def _valid_ip(value: str) -> str | None:
     candidate = value.strip()
+    if "%" in candidate:
+        return None
     try:
         return str(ipaddress.ip_address(candidate))
     except ValueError:
@@ -77,8 +85,8 @@ def _identity(
     # shared Cloudflare address, not a stable end-user identity. CF-Worker is
     # only trusted here because this path is reached after the TCP peer has
     # passed HOTPOT_TRUSTED_PROXY_CIDRS.
-    if trusted_proxy and client_ip == CLOUDFLARE_WORKER_SHARED_IP:
-        raw_zone = headers.get("CF-Worker", "") if headers is not None else ""
+    if source == "cf-connecting-ip" and client_ip == CLOUDFLARE_WORKER_SHARED_IP:
+        raw_zone = single_header(headers, "CF-Worker") if headers is not None else ""
         worker_zone = _normalize_worker_zone(raw_zone)
         source_type = "cloudflare-worker"
         actor_key = f"cf-worker:{worker_zone or 'unknown'}"
@@ -101,7 +109,7 @@ class ClientIPResolver:
     Modes:
       direct:          always use the TCP peer.
       cloudflare:      use CF-Connecting-IP only from HOTPOT_TRUSTED_PROXY_CIDRS.
-      x-forwarded-for: use the left-most X-Forwarded-For IP only from trusted proxies.
+      x-forwarded-for: walk the verified proxy chain from right to left.
 
     In Cloudflare mode, the documented cross-zone Worker synthetic address is
     split into a separate actor identity using the trusted CF-Worker header.
@@ -128,10 +136,10 @@ class ClientIPResolver:
         peer = _valid_ip(peer_ip) or "unknown"
         trusted = peer != "unknown" and self.trusted_proxies.contains(peer)
         if self.mode == "direct" or not trusted:
-            return _identity(peer, peer, "peer", trusted)
+            return _identity(peer, peer, "peer", False)
 
         if self.mode == "cloudflare":
-            value = headers.get("CF-Connecting-IP", "")
+            value = single_header(headers, "CF-Connecting-IP")
             client = _valid_ip(value)
             if client:
                 return _identity(
@@ -143,10 +151,12 @@ class ClientIPResolver:
                 )
             return _identity(peer, peer, "peer-invalid-cf-connecting-ip", True)
 
-        # x-forwarded-for mode: only the left-most value represents the original client.
-        value = headers.get("X-Forwarded-For", "")
-        first = value.split(",", 1)[0].strip() if value else ""
-        client = _valid_ip(first)
-        if client:
-            return _identity(client, peer, "x-forwarded-for", True)
+        # An append-only trusted proxy chain must not let an arbitrary
+        # client-supplied leftmost address override the first untrusted hop.
+        value = single_header(headers, "X-Forwarded-For")
+        chain = [_valid_ip(part) for part in value.split(",")]
+        if all(chain):
+            for client in reversed(chain):
+                if not self.trusted_proxies.contains(client):
+                    return _identity(client, peer, "x-forwarded-for", True)
         return _identity(peer, peer, "peer-invalid-x-forwarded-for", True)
