@@ -120,6 +120,17 @@ jobs:
       - name: Validate generated split ingress with real Compose parser
         run: python tests/check_compose_split_scaffold.py
 
+      - name: Set up Python for integrated onboarding fixture
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies for integrated onboarding fixture
+        run: python -m pip install --upgrade pip -r requirements.txt
+
+      - name: Validate integrated synthetic onboarding and rollback
+        run: python tests/check_integrated_onboarding.py
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
