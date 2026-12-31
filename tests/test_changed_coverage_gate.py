@@ -19,6 +19,13 @@ def report(hit, miss, excluded=()):
 
 
 class ChangedCoverageTests(unittest.TestCase):
+    def test_production_scope(self):
+        for path in ("hotpot/main.py", "dashboard/main.py", "scripts/cli.py",
+                     "hotpot_common/app_registry.py", "sitecustomize.py"):
+            self.assertTrue(gate.production(path), path)
+        for path in ("tests/test_a.py", ".github/scripts/changed_coverage.py", "README.md"):
+            self.assertFalse(gate.production(path), path)
+
     def test_line_mapping(self):
         self.assertEqual(gate.changed_lines(b"a\nb\nc\n", b"a\nreplaced\nc\nadded\n"), {2, 4})
         self.assertEqual(gate.changed_lines(b"a\nb\n", b"a\n"), set())

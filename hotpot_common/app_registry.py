@@ -6,6 +6,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
 
 
@@ -25,6 +26,30 @@ class RegistryCredentials:
 
 
 @dataclass(frozen=True)
+class RegistryListener:
+    address: str
+    port: int
+    ingress: str
+    cidrs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RegistryDeployment:
+    """Desired metadata, never proof of actual network protection."""
+
+    project: str
+    backend_service: str
+    backend_protocol: str
+    backend_port: int
+    network: str
+    backend_address: str | None
+    listeners: tuple[RegistryListener, ...]
+    workers: tuple[str, ...]
+    tunnel_id: str | None
+    health_path: str
+
+
+@dataclass(frozen=True)
 class RegistryApp:
     instance_id: str
     name: str
@@ -33,12 +58,14 @@ class RegistryApp:
     service: str | None
     cloudflare: RegistryCloudflare | None
     credentials: RegistryCredentials | None
+    desired: RegistryDeployment | None = None
 
 
 @dataclass(frozen=True)
 class AppRegistry:
     apps: tuple[RegistryApp, ...]
     source: str
+    schema_version: int = 1
 
     def by_id(self) -> dict[str, RegistryApp]:
         return {app.instance_id: app for app in self.apps}
@@ -136,7 +163,143 @@ def _clean_hosts(value: object, *, instance_id: str) -> tuple[str, ...]:
     return tuple(sorted(hosts))
 
 
-def _parse_app(value: object) -> RegistryApp:
+
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
+def _strict_table(value, allowed, context):
+    raw = _required_table(value, context=context)
+    if raw.keys() - allowed:
+        # Never echo unexpected fields or values, which could include credentials.
+        raise RuntimeError(f"{context} has unsupported fields")
+    return raw
+
+
+def _identifier(value):
+    if not isinstance(value, str) or not _NAME_RE.fullmatch(value):
+        raise RuntimeError("Desired deployment requires a safe identifier")
+    return value
+
+
+def _port(value):
+    if type(value) is not int or not 1 <= value <= 65535:
+        raise RuntimeError("Desired deployment requires a valid port")
+    return value
+
+
+def _literal_address(value):
+    try:
+        address = ip_address(value) if isinstance(value, str) else None
+        if address is None or address.is_unspecified or address.is_multicast or address.is_link_local or getattr(address, "scope_id", None) or getattr(address, "ipv4_mapped", None):
+            raise ValueError()
+    except ValueError as exc:
+        raise RuntimeError("Desired deployment requires a concrete unicast address") from exc
+    return address
+
+
+def _listener(value):
+    raw = _strict_table(value, {"address", "port", "ingress", "cidrs"}, "Listener")
+    address = _literal_address(raw.get("address"))
+    ingress = raw.get("ingress")
+    if ingress not in ("lan", "trusted-proxy"):
+        raise RuntimeError("Listener requires lan or trusted-proxy ingress")
+    cidrs = raw.get("cidrs", [])
+    if not isinstance(cidrs, list):
+        raise RuntimeError("Listener CIDRs must be an array")
+    normalized = set()
+    for cidr in cidrs:
+        try:
+            network = ip_network(cidr, strict=True) if isinstance(cidr, str) else None
+            if network is None or network.version != address.version or network.prefixlen == 0 or network.is_multicast or network.is_loopback or network.is_link_local:
+                raise ValueError()
+        except ValueError as exc:
+            raise RuntimeError("Listener CIDRs require scoped same-family networks") from exc
+        normalized.add(str(network))
+    if ingress == "lan" and (address.is_loopback or not normalized):
+        raise RuntimeError("LAN listeners require a non-loopback address and explicit CIDRs")
+    if ingress == "trusted-proxy" and not address.is_loopback:
+        raise RuntimeError("Trusted-proxy listeners must bind loopback in this schema")
+    if ingress == "trusted-proxy" and normalized:
+        raise RuntimeError("Loopback proxy listeners cannot define LAN CIDRs")
+    return RegistryListener(str(address), _port(raw.get("port")), ingress, tuple(sorted(normalized)))
+
+
+def _desired(value):
+    raw = _strict_table(value, {"project", "backend_service", "backend_protocol", "backend_port", "network", "backend_address", "listeners", "workers", "tunnel_id", "health_path"}, "Desired deployment")
+    project = _identifier(raw.get("project"))
+    backend = _identifier(raw.get("backend_service"))
+    network = _identifier(raw.get("network"))
+    protocol = raw.get("backend_protocol")
+    if protocol not in ("http", "https"):
+        raise RuntimeError("Backend protocol must be http or https")
+    address = raw.get("backend_address")
+    if address is not None:
+        parsed = _literal_address(address)
+        if parsed.is_loopback:
+            raise RuntimeError("Backend address cannot be loopback")
+        address = str(parsed)
+    listeners = raw.get("listeners")
+    if not isinstance(listeners, list) or not listeners:
+        raise RuntimeError("Desired deployment requires listeners")
+    listeners = tuple(_listener(item) for item in listeners)
+    workers = raw.get("workers", [])
+    if not isinstance(workers, list):
+        raise RuntimeError("Workers must be an array of service names")
+    workers = tuple(_identifier(worker) for worker in workers)
+    if len(set(workers)) != len(workers) or backend in workers:
+        raise RuntimeError("Worker references must be unique and distinct from backend")
+    tunnel_id = raw.get("tunnel_id")
+    if tunnel_id is not None:
+        tunnel_id = _identifier(tunnel_id)
+    if bool(tunnel_id) != any(item.ingress == "trusted-proxy" for item in listeners):
+        raise RuntimeError("Trusted-proxy ingress requires a tunnel reference")
+    health_path = raw.get("health_path", "/")
+    if not isinstance(health_path, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]*", health_path) or "//" in health_path or ".." in health_path.split("/"):
+        raise RuntimeError("Health path must be an absolute safe path")
+    return RegistryDeployment(project, backend, protocol, _port(raw.get("backend_port")), network, address, listeners, workers, tunnel_id, health_path)
+
+
+def _check_desired(apps):
+    services = set()
+    listeners = set()
+    addresses = set()
+    public_hosts = set()
+    backend_ips = set()
+    for app in apps:
+        if app.cloudflare:
+            hosts = set(app.cloudflare.hosts)
+            if public_hosts & hosts:
+                raise RuntimeError("Cloudflare hostnames must be unique")
+            public_hosts |= hosts
+        desired = app.desired
+        if desired is None:
+            continue
+        if app.service is None:
+            raise RuntimeError("Desired deployment requires a Hotpot deployment.service reference")
+        if desired.backend_service == app.service or app.service in desired.workers:
+            raise RuntimeError("Hotpot service cannot also be a backend or worker")
+        if desired.tunnel_id and app.cloudflare is None:
+            raise RuntimeError("Tunnel reference requires a Cloudflare target")
+        project_services = {(desired.project, name) for name in (desired.backend_service, *desired.workers)}
+        if services & project_services:
+            raise RuntimeError("Desired deployment service references conflict")
+        services |= project_services
+        if desired.backend_address:
+            key = desired.project, desired.network, desired.backend_address
+            if key in addresses:
+                raise RuntimeError("Desired backend address conflict")
+            addresses.add(key)
+            backend_ips.add(desired.backend_address)
+        for listener in desired.listeners:
+            key = listener.address, listener.port
+            if key in listeners:
+                raise RuntimeError("Desired listener conflict")
+            listeners.add(key)
+    if backend_ips & {address for address, _ in listeners}:
+        raise RuntimeError("Backend and listener addresses must not overlap")
+
+
+def _parse_app(value: object, *, schema_version: int = 1) -> RegistryApp:
     raw = _required_table(value, context="Each apps entry")
     instance_id = _clean_id(raw.get("id"))
     name = str(raw.get("name") or instance_id).strip()
@@ -151,6 +314,7 @@ def _parse_app(value: object) -> RegistryApp:
 
     deployment_raw = raw.get("deployment")
     service = None
+    desired = None
     if deployment_raw is not None:
         deployment = _required_table(
             deployment_raw, context=f"App {instance_id!r} deployment"
@@ -158,6 +322,12 @@ def _parse_app(value: object) -> RegistryApp:
         service = _clean_service(
             deployment.get("service"), instance_id=instance_id
         )
+        if "desired" in deployment:
+            if schema_version != 2:
+                raise RuntimeError("Desired deployment metadata requires schema_version = 2")
+            desired = _desired(deployment["desired"])
+            if service is not None:
+                _identifier(service)
 
     cloudflare_raw = raw.get("cloudflare")
     cloudflare = None
@@ -208,6 +378,7 @@ def _parse_app(value: object) -> RegistryApp:
         service=service,
         cloudflare=cloudflare,
         credentials=credentials,
+        desired=desired,
     )
 
 
@@ -217,6 +388,9 @@ def parse_app_registry(raw: bytes | str, *, source: str = "<memory>") -> AppRegi
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise RuntimeError(f"App registry {source} is not valid TOML: {exc}") from exc
 
+    schema_version = payload.get("schema_version", 1)
+    if type(schema_version) is not int or schema_version not in (1, 2):
+        raise RuntimeError("Unsupported app registry schema version")
     apps_raw = payload.get("apps")
     if not isinstance(apps_raw, list) or not apps_raw:
         raise RuntimeError("App registry requires at least one [[apps]] entry")
@@ -224,13 +398,15 @@ def parse_app_registry(raw: bytes | str, *, source: str = "<memory>") -> AppRegi
     apps: list[RegistryApp] = []
     seen: set[str] = set()
     for value in apps_raw:
-        app = _parse_app(value)
+        app = _parse_app(value, schema_version=schema_version)
         if app.instance_id in seen:
             raise RuntimeError(f"Duplicate app id: {app.instance_id}")
         seen.add(app.instance_id)
         apps.append(app)
 
-    return AppRegistry(apps=tuple(apps), source=source)
+    if schema_version == 2:
+        _check_desired(apps)
+    return AppRegistry(apps=tuple(apps), source=source, schema_version=schema_version)
 
 
 def load_app_registry(path: str | Path | None = None) -> AppRegistry:
