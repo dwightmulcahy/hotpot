@@ -19,6 +19,12 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.upstream_requests = []
 
         async def upstream(request):
+            if request.headers.get("Upgrade", "").lower() == "websocket":
+                ws = web.WebSocketResponse()
+                await ws.prepare(request)
+                await ws.send_json(dict(request.headers))
+                await ws.close()
+                return ws
             body = await request.read()
             self.upstream_requests.append(
                 {
@@ -28,6 +34,7 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
                     "xff": request.headers.get("X-Forwarded-For"),
                     "xfp": request.headers.get("X-Forwarded-Proto"),
                     "body": body,
+                    "headers": dict(request.headers),
                 }
             )
             return web.Response(text="ok")
@@ -108,6 +115,83 @@ class ProductionHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(upstream["host"], "example.test")
         self.assertEqual(upstream["xfp"], "http")
         self.assertEqual(upstream["xff"], "127.0.0.1")
+
+    async def test_proxy_identity_headers_are_reconstructed(self):
+        from multidict import CIMultiDict
+        from hotpot.network import Allowlist, ClientIPResolver, CLOUDFLARE_WORKER_SHARED_IP
+
+        headers = {
+            "CF-Connecting-IP": "203.0.113.1", "True-Client-IP": "203.0.113.1",
+            "CF-Worker": "evil.example", "X-Forwarded-For": "203.0.113.1",
+            "Forwarded": "for=203.0.113.1", "X-Forwarded-Port": "443",
+            "X-Forwarded-Proto": "https", "X-Original-IP": "203.0.113.1",
+            "X-Forwarded-Host": "evil.example", "Host": "example.test",
+        }
+        response = await self.client.get("/hello", headers=headers)
+        self.assertEqual(response.status, 200)
+        observed = self.upstream_requests[-1]["headers"]
+        for name in ("CF-Connecting-IP", "True-Client-IP", "CF-Worker", "Forwarded",
+                     "X-Forwarded-Port", "X-Original-IP"):
+            self.assertNotIn(name, observed)
+        self.assertEqual(observed["X-Real-IP"], "127.0.0.1")
+        self.assertEqual(observed["X-Forwarded-Host"], "example.test")
+        self.assertEqual(observed["Host"], "example.test")
+        hotpot = self.server.app[HOTPOT_APP_KEY]
+        hotpot.client_ips = ClientIPResolver("cloudflare", ("127.0.0.1/32",))
+        headers["CF-Connecting-IP"] = CLOUDFLARE_WORKER_SHARED_IP
+        response = await self.client.get("/hello", headers=headers)
+        self.assertEqual(response.status, 200)
+        observed = self.upstream_requests[-1]["headers"]
+        self.assertEqual(observed["CF-Connecting-IP"], CLOUDFLARE_WORKER_SHARED_IP)
+        self.assertEqual(observed["CF-Worker"], "evil.example")
+        self.assertEqual(observed["X-Forwarded-Proto"], "https")
+        duplicate = CIMultiDict(headers)
+        duplicate.add("CF-Connecting-IP", "203.0.113.2")
+        hotpot.allowlist = Allowlist(("127.0.0.1/32",))
+        before = len(self.upstream_requests)
+        response = await self.client.get("/.env", headers=duplicate)
+        self.assertEqual(response.status, 400)
+        self.assertEqual(len(self.upstream_requests), before)
+        duplicate = CIMultiDict(headers)
+        duplicate.add("X-Forwarded-Proto", "http")
+        response = await self.client.get("/hello", headers=duplicate)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.upstream_requests[-1]["xfp"], "http")
+
+    async def test_websocket_uses_same_identity_boundary(self):
+        async with self.client.ws_connect("/hello", headers={
+            "CF-Connecting-IP": "192.0.2.8",
+            "X-Forwarded-For": "192.0.2.8",
+            "X-Forwarded-Proto": "https",
+            "Forwarded": "for=192.0.2.8",
+            "X-Original-IP": "192.0.2.8",
+        }) as ws:
+            observed = await ws.receive_json()
+        self.assertNotIn("CF-Connecting-IP", observed)
+        self.assertNotIn("Forwarded", observed)
+        self.assertNotIn("X-Original-IP", observed)
+        self.assertEqual(observed["X-Forwarded-For"], "127.0.0.1")
+        self.assertEqual(observed["X-Forwarded-Proto"], "http")
+
+        from aiohttp import WSServerHandshakeError
+        from hotpot.network import ClientIPResolver
+        self.server.app[HOTPOT_APP_KEY].client_ips = ClientIPResolver(
+            "cloudflare", ("127.0.0.1/32",)
+        )
+        async with self.client.ws_connect("/hello", headers={
+            "CF-Connecting-IP": "2001:db8::5",
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "evil.example",
+            "Host": "example.test",
+        }) as ws:
+            observed = await ws.receive_json()
+        self.assertEqual(observed["X-Forwarded-For"], "2001:db8::5")
+        self.assertEqual(observed["CF-Connecting-IP"], "2001:db8::5")
+        self.assertEqual(observed["X-Forwarded-Proto"], "https")
+        self.assertEqual(observed["X-Forwarded-Host"], "example.test")
+        with self.assertRaises(WSServerHandshakeError) as error:
+            await self.client.ws_connect("/hello", headers={"CF-Connecting-IP": "invalid"})
+        self.assertEqual(error.exception.status, 400)
 
     async def test_chunked_unknown_length_body_is_rejected_at_streaming_limit(self):
         async def body():

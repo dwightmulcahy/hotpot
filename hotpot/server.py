@@ -465,22 +465,7 @@ class HotpotServer(Hotpot):
                 self.runtime_attackers.pop(key, None)
 
     def forwarding_headers(self, request: web.Request) -> CIMultiDict:
-        headers = clean_headers(request.headers)
-        identity = self.client_identity(request)
-        forwarded_proto = request.scheme
-        if identity.trusted_proxy:
-            candidate = (
-                request.headers.get("X-Forwarded-Proto", "")
-                .split(",", 1)[0]
-                .strip()
-                .lower()
-            )
-            if candidate in {"http", "https"}:
-                forwarded_proto = candidate
-        headers["X-Forwarded-For"] = identity.client_ip
-        headers["X-Real-IP"] = identity.client_ip
-        headers["X-Forwarded-Proto"] = forwarded_proto
-        headers["X-Forwarded-Host"] = request.host
+        headers = super().forwarding_headers(request)
         if self.preserve_host:
             headers["Host"] = request.host
         return headers

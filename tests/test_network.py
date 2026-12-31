@@ -67,6 +67,28 @@ class ClientIPResolverTests(unittest.TestCase):
         self.assertEqual(identity.client_ip, "203.0.113.9")
         self.assertEqual(identity.source, "x-forwarded-for")
 
+    def test_duplicate_malformed_and_untrusted_chain(self):
+        from multidict import CIMultiDict
+        from hotpot.network import ClientIPResolver
+
+        resolver = ClientIPResolver("cloudflare", ("2001:db8::/32",))
+        for headers in (
+            CIMultiDict([("CF-Connecting-IP", "203.0.113.4"), ("cf-connecting-ip", "203.0.113.5")]),
+            {"CF-Connecting-IP": "fe80::1%eth0"},
+            {"CF-Connecting-IP": "203.0.113.4, 203.0.113.5"},
+        ):
+            self.assertEqual(resolver.resolve("2001:db8::1", headers).source,
+                             "peer-invalid-cf-connecting-ip")
+        self.assertEqual(resolver.resolve("2001:db8::1", {"cf-connecting-ip": "2001:db9::1"}).client_ip,
+                         "2001:db9::1")
+        resolver = ClientIPResolver("x-forwarded-for", ("10.0.0.0/8",))
+        self.assertEqual(resolver.resolve("10.1.2.3", {"X-Forwarded-For": "192.0.2.1, 203.0.113.2, 10.0.0.2"}).client_ip,
+                         "203.0.113.2")
+        self.assertEqual(resolver.resolve("10.1.2.3", {"X-Forwarded-For": "10.0.0.1, 10.2.3.4"}).source,
+                         "peer-invalid-x-forwarded-for")
+        self.assertEqual(resolver.resolve("10.1.2.3", {"X-Forwarded-For": "bad, 203.0.113.2"}).source,
+                         "peer-invalid-x-forwarded-for")
+
 
 if __name__ == "__main__":
     unittest.main()
