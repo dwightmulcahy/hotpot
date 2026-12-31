@@ -108,6 +108,12 @@ jobs:
           docker compose --env-file /dev/null -f compose.mixed-ingress.example.yml config --format json > /tmp/hotpot-mixed-model.json
           python tests/check_mixed_ingress_compose.py /tmp/hotpot-mixed-model.json
 
+      - name: Validate constrained source port transfer with real Compose parser
+        run: python tests/check_compose_port_transfer.py
+
+      - name: Validate generated LAN-only proxy scaffold with real Compose parser
+        run: python tests/check_compose_scaffold.py
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
