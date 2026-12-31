@@ -11,7 +11,7 @@ from ipaddress import ip_address, ip_network
 import re
 from urllib.parse import urlsplit
 
-from .app_registry import AppRegistry, RegistryCredentials
+from .app_registry import AppRegistry, RegistryCredentials, _core_bind
 
 
 _ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}\Z")
@@ -42,6 +42,10 @@ class IngressBinding:
     upstream_protocol: str = field(repr=False)
     upstream_host: str = field(repr=False)
     upstream_port: int
+    network_mode: str = "host"
+    bind_network: str | None = field(default=None, repr=False)
+    publication_address: str | None = field(default=None, repr=False)
+    publication_port: int | None = None
 
 
 def _refs(credentials):
@@ -106,20 +110,28 @@ def resolve_ingress_binding(registry: AppRegistry, own_id: str) -> IngressBindin
         raise RuntimeError("Ingress core identity absent or ambiguous")
     app, core = matches[0]
     desired = app.desired
-    if len(desired.ingress_cores) != 2 or len(desired.listeners) != 2:
-        raise RuntimeError("Exactly two explicit cores and listeners are required")
+    if not desired.tunnel_id or app.cloudflare is None:
+        raise RuntimeError("Explicit trusted ingress requires tunnel and Cloudflare target")
+    if type(desired.public_only) is not bool:
+        raise RuntimeError("Invalid public-only scope")
+    expected = 1 if desired.public_only else 2
+    expected_kinds = {"trusted-proxy"} if desired.public_only else {"lan", "trusted-proxy"}
+    if len(desired.ingress_cores) != expected or len(desired.listeners) != expected:
+        raise RuntimeError("Explicit core/listener count does not match desired ingress scope")
     endpoints = [(item.address, item.port) for item in desired.listeners]
-    if (any(len({getattr(item, attr) for item in desired.ingress_cores}) != 2
+    if (any(len({getattr(item, attr) for item in desired.ingress_cores}) != expected
             for attr in ("instance_id", "service", "dashboard_url"))
-            or len(set(endpoints)) != 2 or {item.ingress for item in desired.listeners} != {"lan", "trusted-proxy"}
+            or len(set(endpoints)) != expected or {item.ingress for item in desired.listeners} != expected_kinds
             or {(item.listener_address, item.listener_port) for item in desired.ingress_cores} != set(endpoints)):
         raise RuntimeError("Ambiguous core/listener mapping")
     listener = next(item for item in desired.listeners
                     if (item.address, item.port) == (core.listener_address, core.listener_port))
-    if listener.ingress == "lan":
+    if listener.ingress == ("trusted-proxy" if desired.public_only else "lan"):
         if (sum(other.instance_id == own_id for other in registry.apps) != 1
                 or (core.instance_id, core.service, core.dashboard_url, core.credentials) != (
                     app.instance_id, app.service, app.url, app.credentials)):
+            if desired.public_only:
+                raise RuntimeError("Primary public-only core must match application identity")
             raise RuntimeError("Primary LAN core must match application identity")
     elif any(other.instance_id == own_id for other in registry.apps):
         raise RuntimeError("Trusted core conflicts with primary application identity")
@@ -132,11 +144,20 @@ def resolve_ingress_binding(registry: AppRegistry, own_id: str) -> IngressBindin
                 if sibling.instance_id != own_id and refs.intersection(_refs(sibling.credentials)):
                     raise RuntimeError("Core credential scope conflicts with another core")
     mode, trust = _trust(listener, desired)
+    network_mode, bind, bind_port, bind_network = _core_bind(core, listener, desired.network)
+    if bind == desired.backend_address or any(bind == item.trusted_peer.split("/")[0]
+                                               for item in desired.listeners if item.trusted_peer):
+        raise RuntimeError("Core bind conflicts with backend or trusted peer")
+    lan_publication = network_mode == "bridge" and listener.ingress == "lan"
+    if lan_publication and any(bind == item.address for item in desired.listeners):
+        raise RuntimeError("LAN bridge bind conflicts with a declared listener")
     return IngressBinding(
         app.instance_id, core.instance_id, listener.ingress, app.profiles, core.service,
-        core.dashboard_url, core.credentials, listener.address, listener.port,
+        core.dashboard_url, core.credentials, bind, bind_port,
         mode, trust, desired.backend_protocol, desired.backend_address or desired.backend_service,
-        desired.backend_port,
+        desired.backend_port, network_mode, bind_network,
+        listener.address if lan_publication else None,
+        listener.port if lan_publication else None,
     )
 
 
