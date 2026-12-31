@@ -494,17 +494,63 @@ listener_address = "172.21.0.5"
 listener_port = 8080
 ```
 
-There must be exactly two distinct core IDs, services, dashboard URLs and
+For mixed ingress there must be exactly two distinct core IDs, services, dashboard URLs and
 one-to-one listener references; both sets of credential references must be
 scoped under their own instance ID and must not conflict with any other app
 scope. Dedicated trusted network and peer identities must not collide with
 backend or other listener identities. No tokens, live data or raw environment
 values belong in the records.
 
-**Planning-only:** `parse_app_registry` validates this representation for an
-offline generator. Existing runtime consumers still expect a single core
-identity per app; `load_app_registry` deliberately refuses separate-core
-metadata rather than partially activating the primary, ignoring public
-identity, or routing public controls into the LAN core. Runtime consumer and
-generator integration must precede any use of these records in a running
-deployment. Previously valid single-core metadata remains unchanged.
+**Default fail-closed:** `parse_app_registry` validates this representation.
+`load_app_registry` still refuses separate-core metadata rather than partially
+activating the primary. Only the separately explicit core-startup and
+loopback status-only consumer opt-ins may read it; operational dashboard
+policy/action integration and effective Compose/network validation remain
+pending. Previously valid single-core metadata remains unchanged.
+
+
+### Actual bind versus LAN publication; explicit public-only profile
+
+The `listener_address` and `listener_port` on an ingress core identify its
+desired listener record. For a bridge-mode LAN core that record describes
+the **host publication**, not an address available inside the container.
+To make the actual bind explicit, add all four fields to the LAN core
+record. For example, for a listener record `192.0.2.10:8120`:
+
+```toml
+network_mode = "bridge"
+bind_address = "172.20.0.6"
+bind_port = 8080
+bind_network = "backend-net"
+```
+
+The bind is a distinct concrete RFC1918 IPv4 address on the application's
+declared backend bridge, not a wildcard and not the backend service's address,
+trusted peer, another listener or other core address. The generated Docker
+publishing mapping must be reviewed as exactly host `192.0.2.10:8120` to
+this sole LAN core's `172.20.0.6:8080/tcp`; subnet/address ownership, bridge
+attachments and actual Compose/NAT configuration are independent checks.
+The status-only dashboard URL must point directly to the actual literal
+bind address and port, not an assumed DNS alias or host publication.
+
+Host-mode records require actual bind and listener equality and no bridge
+network. Trusted bridge records require actual bind/network equality with
+their dedicated private listener; they have no Docker host publication.
+Existing records without the new fields keep their original host/private
+scope normalization. No wildcard or unsupported network mode is inferred.
+
+An intentional tunnel-only plan may set `public_only = true` under
+`[apps.deployment.desired]`. This is not inferred from a missing LAN
+listener. It requires exactly one explicit trusted-proxy listener and one
+core record, with that trusted core matching the primary application's
+identity, service, dashboard URL and own credentials. The existing tunnel
+reference and Cloudflare target are still required. It defines no LAN
+listener or published Docker host port. Both the trusted private bridge
+and the canonical host-local loopback variant are supported logically;
+the latter has no external listener publication. Actual tunnel route
+and peer isolation, subnet allocation and explicit public-exposure
+approval remain required before generating/applying runnable deployment.
+
+These fields correct logical runtime binding only. They do not automatically
+publish an application, open a host port, enable the core or status-only
+dashboard flags, grant policy write access, or prove physical isolation.
