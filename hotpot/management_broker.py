@@ -252,8 +252,12 @@ class Broker:
 
     def __init__(self, enrollments, artifacts, key, approvals, *, enabled=False):
         self._key = _key(key)
-        if type(enabled) is not bool or type(approvals) is not MemoryApprovals:
-            raise Refused("only synthetic approval store supported")
+        if type(enabled) is not bool:
+            raise Refused("invalid broker enable flag")
+        if type(approvals) is not MemoryApprovals:
+            from hotpot.management_journal import DurableApprovals
+            if type(approvals) is not DurableApprovals:
+                raise Refused("unsupported approval store")
         enrolled = {}
         enrollments = tuple(islice(enrollments, 65))
         artifacts = tuple(islice(artifacts, 257))
@@ -317,6 +321,6 @@ class Broker:
                     raise Refused("approval expired or not yet valid")
 
             self.approvals.consume(request.nonce, now, verify)
-        except (Refused, ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        except (Refused, ValueError, TypeError, KeyError, UnicodeError, RecursionError, OSError, RuntimeError):
             return {"status": "refused", "execution": False}
         return {"status": "authorized-rehearsal-only", "execution": False}
