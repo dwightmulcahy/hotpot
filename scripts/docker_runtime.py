@@ -239,7 +239,7 @@ class Adapter:
         if raw not in (self.old, self.new):
             raise TransactionError("Compose source changed outside transaction")
         current = self.before if raw == self.old else self.after
-        hashes = _hashes(self._compose(["config", "--hash"]))
+        hashes = _hashes(self._compose(["config", "--hash=*"]))
         if set(hashes) != set(current["services"]):
             raise TransactionError("effective service scope mismatch")
         phase = "before" if raw == self.old else "after"

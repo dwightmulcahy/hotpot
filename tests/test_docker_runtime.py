@@ -1,7 +1,6 @@
 """Constrained Compose adapter: fixture runner only plus optional parser smoke."""
 from copy import deepcopy
 import json
-import os
 from pathlib import Path
 import shutil
 import stat
@@ -239,6 +238,7 @@ class DockerAdapter(unittest.TestCase):
         # No daemon command. The redacted fixture only exercises config hashing.
         result = subprocess.run(["docker", "compose", "--project-name", "sample",
                                  "--project-directory", self.root, "--env-file", "/dev/null",
-                                 "-f", str(self.source), "config", "--hash"],
-                                capture_output=True, timeout=10, check=True)
+                                 "-f", str(self.source), "config", "--hash=*"],
+                                capture_output=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
         self.assertEqual(set(d._hashes(result.stdout)), {"app", "worker"})
