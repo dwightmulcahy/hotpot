@@ -9,6 +9,7 @@ from aiohttp import web
 
 from . import runtime as core
 from .api_v1 import register_api_routes
+from .applications import register_application_view
 from .deployment import collect_deployment_report
 from .policy import PolicyManager
 from .server import (
@@ -370,4 +371,5 @@ def build_app() -> web.Application:
     app.router.add_post("/api/v1/policies/preview", dashboard.api_policy_preview)
 
     register_api_routes(app, dashboard)
+    register_application_view(app)
     return app

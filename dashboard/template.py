@@ -47,6 +47,7 @@ main{max-width:1540px;margin:auto;padding:22px 26px 42px}.view{display:none}.vie
       <button class="tab" data-view="enforcement" type="button">Enforcement</button>
       <button class="tab" data-view="network" type="button">Network</button>
       <button class="tab" data-view="operations" type="button">Operations</button>
+      <a class="tab" href="/applications">Applications</a>
     </nav>
   </div>
 </header>
