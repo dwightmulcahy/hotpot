@@ -4,7 +4,7 @@ import json
 import os
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from ipaddress import ip_address, ip_network
 from urllib.parse import urlsplit
@@ -46,6 +46,10 @@ class RegistryIngressCore:
     credentials: RegistryCredentials
     listener_address: str
     listener_port: int
+    network_mode: str | None = None
+    bind_address: str | None = None
+    bind_port: int | None = None
+    bind_network: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,7 @@ class RegistryDeployment:
     tunnel_id: str | None
     health_path: str
     ingress_cores: tuple[RegistryIngressCore, ...] = ()
+    public_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -278,7 +283,8 @@ def _scoped_credentials(instance_id, raw):
 
 def _ingress_core(value):
     raw = _strict_table(value, {"id", "service", "dashboard_url", "collector_token_file",
-                                "policy_token_file", "listener_address", "listener_port"}, "Ingress core")
+                                "policy_token_file", "listener_address", "listener_port",
+                                "network_mode", "bind_address", "bind_port", "bind_network"}, "Ingress core")
     instance_id = raw.get("id")
     if not isinstance(instance_id, str) or len(instance_id) > 128 or not _ID_RE.fullmatch(instance_id):
         raise RuntimeError("Invalid ingress core identity")
@@ -295,33 +301,86 @@ def _ingress_core(value):
     return RegistryIngressCore(instance_id, _identifier(raw.get("service")), url,
                                _scoped_credentials(instance_id, raw),
                                str(_literal_address(raw.get("listener_address"))),
-                               _port(raw.get("listener_port")))
+                               _port(raw.get("listener_port")), raw.get("network_mode"),
+                               raw.get("bind_address"), raw.get("bind_port"), raw.get("bind_network"))
 
 
-def _core_records(raw, listeners, backend_network):
+def _core_bind(core, listener, backend_network):
+    """Normalize actual bind separately from host publication, without guessing."""
+    mode = core.network_mode
+    address, port, network = core.bind_address, core.bind_port, core.bind_network
+    if mode is None:
+        if any(value is not None for value in (address, port, network)):
+            raise RuntimeError("Explicit bind metadata requires network_mode")
+        # Existing schema-2 records described only host or private trusted scope.
+        mode = "bridge" if listener.scope == "private-network" else "host"
+        address, port = listener.address, listener.port
+        network = listener.network if mode == "bridge" else None
+    if mode == "host":
+        if listener.scope != "host" or network is not None:
+            raise RuntimeError("Host-mode core requires exact host listener scope")
+        address = listener.address if address is None else str(_literal_address(address))
+        port = listener.port if port is None else _port(port)
+        if (address, port) != (listener.address, listener.port):
+            raise RuntimeError("Host-mode bind must equal the host listener")
+    elif mode == "bridge":
+        address = str(_literal_address(address))
+        port = _port(port)
+        network = _identifier(network)
+        if listener.scope == "private-network":
+            if listener.ingress != "trusted-proxy" or (address, port, network) != (
+                    listener.address, listener.port, listener.network):
+                raise RuntimeError("Trusted bridge bind must equal its private listener")
+            if network == backend_network:
+                raise RuntimeError("Trusted ingress network must be distinct from backend network")
+        elif listener.scope == "host" and listener.ingress == "lan":
+            if (network != backend_network or not _private_v4(ip_address(address)) or
+                    address == listener.address):
+                raise RuntimeError("LAN bridge requires a distinct private bind on the declared backend bridge")
+        else:
+            raise RuntimeError("Unsupported bridge listener scope")
+    else:
+        raise RuntimeError("Unsupported ingress core network mode")
+    return mode, address, port, network
+
+
+def _core_records(raw, listeners, backend_network, public_only):
     cores = raw.get("ingress_cores")
     if cores is None:
+        if public_only:
+            raise RuntimeError("Public-only ingress requires an explicit trusted core record")
         if any(listener.scope != "host" for listener in listeners):
             raise RuntimeError("Private ingress requires explicit separate core records")
         return ()
-    if not isinstance(cores, list) or len(cores) != 2 or len(listeners) != 2:
+    expected = 1 if public_only else 2
+    if not isinstance(cores, list) or len(cores) != expected or len(listeners) != expected:
+        if public_only:
+            raise RuntimeError("Public-only ingress requires exactly one trusted core and listener")
         raise RuntimeError("Mixed ingress requires exactly two separate core records and listeners")
     records = tuple(_ingress_core(item) for item in cores)
     endpoints = {(item.address, item.port): item for item in listeners}
-    if len(endpoints) != 2 or {item.ingress for item in listeners} != {"lan", "trusted-proxy"}:
+    kinds = {"trusted-proxy"} if public_only else {"lan", "trusted-proxy"}
+    if len(endpoints) != expected or {item.ingress for item in listeners} != kinds:
+        if public_only:
+            raise RuntimeError("Public-only ingress may not define a LAN listener")
         raise RuntimeError("Mixed ingress requires distinct LAN and trusted-proxy listeners")
     if {(core.listener_address, core.listener_port) for core in records} != endpoints.keys():
         raise RuntimeError("Ingress core listener references must be one-to-one")
-    if any(len({getattr(core, field) for core in records}) != 2
+    if any(len({getattr(core, field) for core in records}) != expected
            for field in ("instance_id", "service", "dashboard_url")):
         raise RuntimeError("Ingress cores require distinct identities, services and dashboard URLs")
     if any(item.network == backend_network for item in listeners if item.scope == "private-network"):
         raise RuntimeError("Trusted ingress network must be distinct from backend network")
-    return records
+    normalized = []
+    for core in records:
+        mode, address, port, network = _core_bind(core, endpoints[(core.listener_address, core.listener_port)], backend_network)
+        normalized.append(replace(core, network_mode=mode, bind_address=address,
+                                  bind_port=port, bind_network=network))
+    return tuple(normalized)
 
 
 def _desired(value):
-    raw = _strict_table(value, {"project", "backend_service", "backend_protocol", "backend_port", "network", "backend_address", "listeners", "workers", "tunnel_id", "health_path", "ingress_cores"}, "Desired deployment")
+    raw = _strict_table(value, {"project", "backend_service", "backend_protocol", "backend_port", "network", "backend_address", "listeners", "workers", "tunnel_id", "health_path", "ingress_cores", "public_only"}, "Desired deployment")
     project = _identifier(raw.get("project"))
     backend = _identifier(raw.get("backend_service"))
     network = _identifier(raw.get("network"))
@@ -352,13 +411,22 @@ def _desired(value):
     health_path = raw.get("health_path", "/")
     if not isinstance(health_path, str) or not re.fullmatch(r"/[A-Za-z0-9._/-]*", health_path) or "//" in health_path or ".." in health_path.split("/"):
         raise RuntimeError("Health path must be an absolute safe path")
-    return RegistryDeployment(project, backend, protocol, _port(raw.get("backend_port")), network, address, listeners, workers, tunnel_id, health_path, _core_records(raw, listeners, network))
+    public_only = raw.get("public_only", False)
+    if type(public_only) is not bool:
+        raise RuntimeError("public_only must be a boolean")
+    return RegistryDeployment(project, backend, protocol, _port(raw.get("backend_port")), network, address, listeners, workers, tunnel_id, health_path, _core_records(raw, listeners, network, public_only), public_only)
 
 
 def _check_ingress_scopes(apps):
     base_networks = {app.desired.network for app in apps if app.desired}
     backend_ips = {app.desired.backend_address for app in apps if app.desired and app.desired.backend_address}
     listener_ips = {listener.address for app in apps if app.desired for listener in app.desired.listeners}
+    bridge_lan_ips = [core.bind_address for app in apps if app.desired
+                      for core in app.desired.ingress_cores if core.network_mode == "bridge"
+                      and (core.bind_address, core.bind_port) != (core.listener_address, core.listener_port)]
+    if len(set(bridge_lan_ips)) != len(bridge_lan_ips) or set(bridge_lan_ips) & (backend_ips | listener_ips):
+        raise RuntimeError("LAN bridge bind address conflicts with another endpoint")
+    all_bind_ips = {core.bind_address for app in apps if app.desired for core in app.desired.ingress_cores}
     networks = set()
     peers = set()
     extra_ids, extra_services, extra_urls, extra_refs = set(), set(), set(), set()
@@ -369,9 +437,12 @@ def _check_ingress_scopes(apps):
         kind_by_endpoint = {(item.address, item.port): item.ingress for item in desired.listeners}
         by_kind = {kind_by_endpoint[(core.listener_address, core.listener_port)]: core
                    for core in desired.ingress_cores}
-        primary, trusted = by_kind["lan"], by_kind["trusted-proxy"]
+        primary = by_kind["trusted-proxy"] if desired.public_only else by_kind["lan"]
+        trusted = None if desired.public_only else by_kind["trusted-proxy"]
         if (primary.instance_id, primary.service, primary.dashboard_url, primary.credentials) != (
                 app.instance_id, app.service, app.url, app.credentials):
+            if desired.public_only:
+                raise RuntimeError("Public-only core must match the existing primary app identity and credentials")
             raise RuntimeError("LAN core must match the existing primary app identity and credentials")
         other_apps = [other for other in apps if other is not app]
         base_ids = {other.instance_id for other in apps}
@@ -380,27 +451,28 @@ def _check_ingress_scopes(apps):
         other_refs = {ref for other in other_apps if other.credentials
                       for ref in (other.credentials.collector_token_file, other.credentials.policy_token_file)}
         own_refs = {primary.credentials.collector_token_file, primary.credentials.policy_token_file}
-        trusted_refs = {trusted.credentials.collector_token_file, trusted.credentials.policy_token_file}
         if (primary.service in {other.service for other in other_apps} or
                 primary.dashboard_url in {other.url for other in other_apps} or own_refs & other_refs):
             raise RuntimeError("Primary ingress core conflicts with another app scope")
-        if (trusted.instance_id in base_ids or trusted.instance_id in extra_ids or
-                trusted.service in base_services or trusted.service in extra_services or
-                trusted.dashboard_url in base_urls or trusted.dashboard_url in extra_urls or
-                trusted_refs & (other_refs | own_refs | extra_refs)):
-            raise RuntimeError("Trusted ingress core conflicts with another app scope")
-        if trusted.service in (desired.backend_service, *desired.workers):
-            raise RuntimeError("Trusted ingress core cannot be backend or worker")
-        extra_ids.add(trusted.instance_id)
-        extra_services.add(trusted.service)
-        extra_urls.add(trusted.dashboard_url)
-        extra_refs.update(trusted_refs)
+        if trusted is not None:
+            trusted_refs = {trusted.credentials.collector_token_file, trusted.credentials.policy_token_file}
+            if (trusted.instance_id in base_ids or trusted.instance_id in extra_ids or
+                    trusted.service in base_services or trusted.service in extra_services or
+                    trusted.dashboard_url in base_urls or trusted.dashboard_url in extra_urls or
+                    trusted_refs & (other_refs | own_refs | extra_refs)):
+                raise RuntimeError("Trusted ingress core conflicts with another app scope")
+            if trusted.service in (desired.backend_service, *desired.workers):
+                raise RuntimeError("Trusted ingress core cannot be backend or worker")
+            extra_ids.add(trusted.instance_id)
+            extra_services.add(trusted.service)
+            extra_urls.add(trusted.dashboard_url)
+            extra_refs.update(trusted_refs)
         for listener in desired.listeners:
             if listener.scope != "private-network":
                 continue
             peer_address = listener.trusted_peer.split("/")[0]
             if (listener.network in base_networks or listener.network in networks or
-                    peer_address in backend_ips or peer_address in listener_ips or peer_address in peers):
+                    peer_address in backend_ips or peer_address in listener_ips or peer_address in all_bind_ips or peer_address in peers):
                 raise RuntimeError("Dedicated trusted ingress network or peer conflict")
             networks.add(listener.network)
             peers.add(peer_address)
