@@ -15,6 +15,7 @@ from .manual_response import ManualResponseService
 from .metrics import DashboardMetricsCollector, MetricHistory
 from .policy_runtime import build_app as build_dashboard_app
 from .preflight import run_preflight
+from .split_status import run_status_mode, status_mode_requested
 
 
 METRICS_KEY = web.AppKey("dashboard_metrics", DashboardMetricsCollector)
@@ -236,6 +237,9 @@ def build_app() -> web.Application:
 
 def main() -> None:
     check_config = "--check-config" in sys.argv[1:]
+    if status_mode_requested():
+        run_status_mode(check_config=check_config)
+        return
     report = run_preflight(check_bind=check_config)
     if check_config:
         print(json.dumps(report, indent=2, sort_keys=True))
