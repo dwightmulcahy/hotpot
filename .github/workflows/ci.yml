@@ -117,6 +117,9 @@ jobs:
       - name: Validate QNAP-style host-network scaffold with real Compose parser
         run: python tests/check_compose_qnap_scaffold.py
 
+      - name: Validate generated split ingress with real Compose parser
+        run: python tests/check_compose_split_scaffold.py
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
