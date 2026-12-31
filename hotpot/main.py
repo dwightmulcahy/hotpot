@@ -10,7 +10,7 @@ from .config import Settings
 from .digest_notifications import DigestAwareNotifier
 from .metrics import PROMETHEUS_CONTENT_TYPE, render_prometheus
 from .policy_runtime import build_app as build_policy_app
-from .preflight import run_preflight
+from .preflight import run_preflight, settings_failure
 
 
 @web.middleware
@@ -42,14 +42,22 @@ def build_app(settings: Settings | None = None) -> web.Application:
 
 
 def main() -> None:
-    report = run_preflight()
     if "--check-config" in sys.argv[1:]:
+        report = run_preflight()
         print(json.dumps(report, indent=2, sort_keys=True))
         raise SystemExit(0 if report["ok"] else 2)
+    # Parse once: the exact settings validated by preflight are the settings
+    # passed to the runtime, including the selected listener and scoped tokens.
+    try:
+        settings = Settings.from_env()
+    except Exception as exc:
+        report = settings_failure(exc)
+        raise RuntimeError("Hotpot configuration preflight failed: " + json.dumps(report)) from None
+    report = run_preflight(settings)
     if not report["ok"]:
         raise RuntimeError("Hotpot configuration preflight failed: " + json.dumps(report))
 
-    settings = Settings.from_env()
+
     web.run_app(
         build_app(settings),
         host=settings.bind,
