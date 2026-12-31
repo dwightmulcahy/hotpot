@@ -35,3 +35,5 @@ independently verify current host/worker/backup/firewall facts, selected LAN
 address and port, compatible planner/generator schemas, and exact
 reviewed rollback/health/verification criteria. Do not treat this artifact
 as a deployment manifest or physical QNAP acceptance.
+
+For the next operator-local step, follow [ONBOARDING-ARTIFACTS.md](ONBOARDING-ARTIFACTS.md). The dashboard review remains redacted; actual draft YAML and registry files are generated privately on the operator computer and validated separately.
