@@ -435,3 +435,76 @@ settings. The future host-side planner must independently resolve project,
 service, network and dependency references, verify effective configuration, and
 check the real network/port allocation before applying anything. Version 2 is
 not itself a Compose migration or deployment approval.
+
+
+### Separate ingress core planning records
+
+The optional `[[apps.deployment.desired.ingress_cores]]` records describe
+**two distinct core instances for one shared backend**. The existing app
+identity, deployment service, dashboard URL and credential references must
+exactly match the LAN core; the trusted-proxy core uses its own ID, service,
+dashboard URL and credential directory.
+
+For mixed ingress, use exactly one LAN and one trusted-proxy listener and
+associate each listener with one core. Host-mode trusted ingress still binds
+loopback. For a dedicated bridge, the trusted-proxy listener may use
+`scope = "private-network"`, an explicitly distinct `network` name, a
+concrete RFC1918 IPv4 address and exact trusted peer `trusted_peer` (a
+different RFC1918 IPv4 address with /32 mask). This does not authorize
+publishing the private listener or accepting broad network trust. Actual
+bridge membership, peer identity, no host port publication and backend
+isolation still require independent verification.
+
+For example, with an existing primary app ID `demo-lan`, deployment service
+`gateway-lan`, dashboard URL `http://gateway-lan:18081` and separate scoped
+collector/policy paths under `/run/secrets/demo-lan/`, configure two desired
+listeners and core records as follows (synthetic addresses):
+
+```toml
+[[apps.deployment.desired.listeners]]
+address = "192.0.2.10"
+port = 8120
+ingress = "lan"
+cidrs = ["192.0.2.0/24"]
+
+[[apps.deployment.desired.listeners]]
+address = "172.21.0.5"
+port = 8080
+ingress = "trusted-proxy"
+scope = "private-network"
+network = "tunnel-net"
+trusted_peer = "172.21.0.4/32"
+
+[[apps.deployment.desired.ingress_cores]]
+id = "demo-lan"
+service = "gateway-lan"
+dashboard_url = "http://gateway-lan:18081"
+collector_token_file = "/run/secrets/demo-lan/collector"
+policy_token_file = "/run/secrets/demo-lan/policy"
+listener_address = "192.0.2.10"
+listener_port = 8120
+
+[[apps.deployment.desired.ingress_cores]]
+id = "demo-public"
+service = "gateway-public"
+dashboard_url = "http://gateway-public:18081"
+collector_token_file = "/run/secrets/demo-public/collector"
+policy_token_file = "/run/secrets/demo-public/policy"
+listener_address = "172.21.0.5"
+listener_port = 8080
+```
+
+There must be exactly two distinct core IDs, services, dashboard URLs and
+one-to-one listener references; both sets of credential references must be
+scoped under their own instance ID and must not conflict with any other app
+scope. Dedicated trusted network and peer identities must not collide with
+backend or other listener identities. No tokens, live data or raw environment
+values belong in the records.
+
+**Planning-only:** `parse_app_registry` validates this representation for an
+offline generator. Existing runtime consumers still expect a single core
+identity per app; `load_app_registry` deliberately refuses separate-core
+metadata rather than partially activating the primary, ignoring public
+identity, or routing public controls into the LAN core. Runtime consumer and
+generator integration must precede any use of these records in a running
+deployment. Previously valid single-core metadata remains unchanged.
