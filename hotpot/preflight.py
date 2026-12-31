@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .config import Settings
+from .config import Settings, SPLIT_INGRESS_FLAG
 from .network import Allowlist, ClientIPResolver
 from .rules import RuleEngine
 
@@ -22,12 +22,14 @@ def _check(checks: list[dict], check_id: str, ok: bool, detail: str, *, warning:
     )
 
 
-def _secret_files(checks: list[dict]) -> None:
+def _secret_files(checks: list[dict], *, include_admin: bool = True) -> None:
     for name in (
         "HOTPOT_ADMIN_TOKEN",
         "HOTPOT_NOTIFY_WEBHOOK_BEARER",
         "HOTPOT_SMTP_PASSWORD",
     ):
+        if name == "HOTPOT_ADMIN_TOKEN" and not include_admin:
+            continue
         configured = os.getenv(f"{name}_FILE", "").strip()
         if not configured:
             continue
@@ -67,17 +69,27 @@ def _bind_available(bind: str, port: int) -> tuple[bool, str]:
     return True, f"{bind}:{port} is available"
 
 
+def settings_failure(exc: Exception) -> dict:
+    checks: list[dict] = []
+    if os.getenv(SPLIT_INGRESS_FLAG, "") not in ("", "0", "false"):
+        detail = "Split-ingress settings invalid; verify explicit binding and scoped token files"
+    else:
+        detail = f"Settings invalid: {type(exc).__name__}: {exc}"
+    _check(checks, "settings", False, detail)
+    return {"ok": False, "checks": checks}
+
+
 def run_preflight(settings: Settings | None = None, *, check_bind: bool = True) -> dict:
     """Validate Hotpot configuration without contacting the protected upstream."""
 
     checks: list[dict] = []
-    _secret_files(checks)
     try:
         resolved = settings or Settings.from_env()
     except Exception as exc:
-        _check(checks, "settings", False, f"Settings invalid: {type(exc).__name__}: {exc}")
-        return {"ok": False, "checks": checks}
-
+        return settings_failure(exc)
+    # Invalid split configuration must fail before reading any global admin
+    # override. Successful split settings use only their scoped token files.
+    _secret_files(checks, include_admin=not resolved.split_ingress)
     _check(checks, "settings", True, "Environment settings parsed successfully")
     parsed = urlsplit(resolved.upstream)
     upstream_ok = parsed.scheme in {"http", "https"} and bool(parsed.hostname)
@@ -153,6 +165,8 @@ def run_preflight(settings: Settings | None = None, *, check_bind: bool = True) 
 
     if resolved.admin_token:
         _check(checks, "admin-token", True, "Admin API token is configured")
+    elif resolved.split_ingress and resolved.collector_token and resolved.policy_token:
+        _check(checks, "admin-token", True, "Scoped collector and policy API credentials are configured")
     else:
         _check(
             checks,
