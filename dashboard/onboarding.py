@@ -230,7 +230,7 @@ async def _plan(request, *, download):
             headers=_headers() | {"Content-Disposition": 'attachment; filename="hotpot-onboarding-review.json"'},
         )
     hidden = _hidden(fields | {"csrf": csrf, "review_digest": expected})
-    body = f"""<p>This redacted review is not an executable deployment plan. No Compose output, live validation or public exposure is approved. Return to the wizard to change inputs.</p>
+    body = f"""<p>This redacted review is not an executable deployment plan. No Compose output, live validation or public exposure is approved. Return to the wizard to change inputs. After downloading, use the private local <code>python -m scripts.generate_onboarding_artifacts draft</code> workflow with your original private source and explicit specification; do not upload them here.</p>
 <pre>{escape(data)}</pre><form method="post" action="/applications/onboard/download">{hidden}<button type="submit">Download JSON review</button></form>
 <p><a href="/applications/onboard">Start another review</a></p>"""
     return web.Response(text=_page("Review onboarding", body),
