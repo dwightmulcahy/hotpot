@@ -112,7 +112,7 @@ class QNAPFirewallEvidenceTest(unittest.TestCase):
 trusted_mode 0:755
 trusted_mode 0:0640
 if trusted_mode 0:775 || trusted_mode 1000:755 || trusted_mode bad; then exit 3; fi
-timeout() { printf 'synthetic\n'; return 1; }
+bounded_read() { printf 'synthetic\n'; return 1; }
 raw=$(capture ignored)
 case "$raw" in *'__HOTPOT_EXIT_1__') :;; *) exit 4;; esac
 tool_state() { printf vendor-root-owned; }
@@ -141,3 +141,78 @@ snapshot 6 /sbin/ip6tables-save
         self.assertIn("version\tip6tables\tunverified", result.stdout)
         self.assertIn("policy6-input\tunknown", result.stdout)
         self.assertIn("snapshot6-unavailable", result.stdout)
+
+
+    def test_timeout_selection_qnap_native_busybox_without_applet(self):
+        definitions = SCRIPT.split('[ "$#" -ge 1 ] || usage')[0]
+        fixture = r'''
+trusted_executable() {
+    case "$1" in
+        /bin/busybox|/tmp/reviewed/hotpot-qnap-read-timeout) return 0;;
+        *) return 1;;
+    esac
+}
+system_busybox_applets() { printf 'awk\ncat\nhead\nreadlink\nstat\n'; }
+system_timeout_probe() { return 0; }
+system_busybox_probe() { return 0; }
+helper_probe() { printf hotpot-qnap-read-timeout-v1; }
+if select_timeout ""; then exit 3; fi
+if select_timeout /share/qpkg/container-station/bin/busybox; then exit 4; fi
+select_timeout /tmp/reviewed/hotpot-qnap-read-timeout
+printf '%s\n' "$timeout_backend"
+helper_probe() { printf invalid; }
+if select_timeout /tmp/reviewed/hotpot-qnap-read-timeout; then exit 5; fi
+system_busybox_applets() { printf 'awk\ntimeout\nstat\n'; }
+select_timeout ""
+printf '%s\n' "$timeout_backend"
+trusted_executable() { [ "$1" = /usr/bin/timeout ]; }
+select_timeout ""
+printf '%s\n' "$timeout_backend"
+'''
+        result = run("", (), definitions + fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["hotpot-native-watchdog", "system-busybox", "system-timeout"])
+
+    def test_timeout_trust_rejects_writable_ancestors_and_symlinks(self):
+        definitions = SCRIPT.split('[ "$#" -ge 1 ] || usage')[0]
+        fixture = r'''
+# Synthetic filesystem metadata only. No real QNAP or firewall operations.
+readlink() { printf '%s\n' "$2"; }
+stat() {
+    case "$3" in
+        /tmp) printf 0:1777;;
+        /share|/share/qpkg) printf 0:777;;
+        *) printf 0:755;;
+    esac
+}
+trusted_executable /tmp/reviewed/hotpot-qnap-read-timeout
+if trusted_executable /share/qpkg/hotpot-qnap-read-timeout; then exit 3; fi
+if trusted_executable /tmp/hotpot-qnap-read-timeout; then exit 7; fi
+if trusted_executable relative; then exit 4; fi
+if trusted_executable /tmp/../root/hotpot-qnap-read-timeout; then exit 5; fi
+readlink() { printf /other/binary; }
+if trusted_executable /tmp/reviewed/hotpot-qnap-read-timeout; then exit 6; fi
+'''
+        # File and directory predicates are mocked; trust metadata is synthetic.
+        definitions = definitions.replace('[ -f "$candidate" ] && [ -x "$candidate" ]', 'true').replace('[ -d "$parent" ]', 'true')
+        result = run("", (), definitions + fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_tools_diagnostic_and_bounded_capture(self):
+        definitions = SCRIPT.split('[ "$#" -ge 1 ] || usage')[0]
+        fixture = r'''
+if require_tools nonexistent-hotpot-tool-one nonexistent-hotpot-tool-two; then exit 3; fi
+timeout_backend=invalid
+if bounded_read ignored; then exit 4; fi
+bounded_read() { printf 'hello'; return 0; }
+case "$(capture ignored)" in *'__HOTPOT_EXIT_0__') :;; *) exit 5;; esac
+bounded_read() { head -c 2100000 /dev/zero | tr '\000' x; }
+[ "$(capture ignored)" = __HOTPOT_EXIT_125__ ]
+'''
+        result = run("", (), definitions + fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["missing_read_only_tool=nonexistent-hotpot-tool-one",
+                          "missing_read_only_tool=nonexistent-hotpot-tool-two",
+                          "status=required-read-only-tool-unavailable"])

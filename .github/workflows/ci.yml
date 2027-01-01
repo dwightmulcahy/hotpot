@@ -59,6 +59,23 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python .github/scripts/changed_coverage.py --base "$BASE_SHA" --report coverage.json
 
+      - name: Build statically linked QNAP read-only preflight bundle
+        run: |
+          mkdir -p qnap-preflight-artifact
+          cc -std=c11 -Wall -Wextra -Werror -O2 -static \
+            scripts/qnap-read-timeout.c -o qnap-preflight-artifact/hotpot-qnap-read-timeout
+          qnap-preflight-artifact/hotpot-qnap-read-timeout --probe
+          cp scripts/qnap-firewall-preflight.sh qnap-preflight-artifact/
+          (cd qnap-preflight-artifact && sha256sum hotpot-qnap-read-timeout qnap-firewall-preflight.sh > SHA256SUMS)
+
+      - name: Upload reviewed main preflight bundle
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qnap-read-only-preflight-linux-x86_64
+          path: qnap-preflight-artifact/
+          if-no-files-found: error
+
   test-python-314:
     name: Python 3.14 tests
     runs-on: ubuntu-latest
@@ -152,3 +169,4 @@ jobs:
           tags: hotpot-dashboard:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
