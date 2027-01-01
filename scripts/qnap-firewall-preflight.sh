@@ -6,7 +6,7 @@ PATH=/sbin:/usr/sbin:/bin:/usr/bin
 export LC_ALL PATH
 
 usage() {
-    printf '%s\n' 'Usage: qnap-firewall-preflight.sh --live-read-only [BRIDGE [LAN_INTERFACE]] | --offline' >&2
+    printf '%s\n' 'Usage: qnap-firewall-preflight.sh --live-read-only [BRIDGE [LAN_INTERFACE [ABSOLUTE_TIMEOUT_HELPER]]] | --offline' >&2
     exit 2
 }
 
@@ -30,6 +30,99 @@ trusted_mode() {
     return 1
 }
 
+# Check the complete canonical path and each ancestor. The sole writable
+# exception is a root-owned sticky /tmp containing a root-owned private dir.
+# Never search the QPKG tree or accept a PATH-supplied timeout.
+trusted_executable() (
+    candidate=$1
+    case "$candidate" in /*) :;; *) exit 1;; esac
+    case "$candidate" in *[!A-Za-z0-9_./-]*|*/../*|*/./*|*//*|*/..) exit 1;; esac
+    canonical=$(readlink -f "$candidate" 2>/dev/null) || exit 1
+    [ "$canonical" = "$candidate" ] || exit 1
+    [ -f "$candidate" ] && [ -x "$candidate" ] || exit 1
+    metadata=$(stat -Lc '%u:%a' "$candidate" 2>/dev/null) || exit 1
+    case "$metadata" in 0:[0-7][0-7][0-7]|0:0[0-7][0-7][0-7]) :;; *) exit 1;; esac
+    trusted_mode "$metadata" || exit 1
+    parent=${candidate%/*}
+    while [ -n "$parent" ]; do
+        [ -d "$parent" ] || exit 1
+        metadata=$(stat -Lc '%u:%a' "$parent" 2>/dev/null) || exit 1
+        case "$parent:$metadata" in
+            /tmp:0:1777)
+                [ "${candidate%/*}" != /tmp ] || exit 1;;
+            *) trusted_mode "$metadata" || exit 1;;
+        esac
+        parent=${parent%/*}
+    done
+    trusted_mode "$(stat -Lc '%u:%a' / 2>/dev/null)"
+)
+
+system_busybox_applets() {
+    /bin/busybox --list 2>/dev/null
+}
+
+system_timeout_probe() {
+    "$1" -k 1 1 /bin/sh -c 'exit 0' >/dev/null 2>&1
+}
+
+system_busybox_probe() {
+    /bin/busybox timeout -k 1 1 /bin/sh -c 'exit 0' >/dev/null 2>&1
+}
+
+helper_probe() {
+    "$1" --probe 2>/dev/null
+}
+
+select_timeout() {
+    timeout_backend=
+    for candidate in /usr/bin/timeout /bin/timeout; do
+        if trusted_executable "$candidate" && system_timeout_probe "$candidate"; then
+            timeout_path=$candidate
+            timeout_backend=system-timeout
+            return
+        fi
+    done
+    if trusted_executable /bin/busybox; then
+        applets=$(system_busybox_applets || true)
+        case "
+$applets
+" in *'
+timeout
+'*) if system_busybox_probe; then timeout_backend=system-busybox; return; fi;; esac
+    fi
+    if [ -n "$1" ] && [ "${1##*/}" = hotpot-qnap-read-timeout ] &&
+        trusted_executable "$1" &&
+        [ "$(helper_probe "$1")" = hotpot-qnap-read-timeout-v1 ]; then
+        timeout_path=$1
+        timeout_backend=hotpot-native-watchdog
+        return
+    fi
+    return 1
+}
+
+bounded_read() {
+    case "$timeout_backend" in
+        system-timeout) "$timeout_path" -k 1 5 "$@";;
+        system-busybox) /bin/busybox timeout -k 1 5 "$@";;
+        hotpot-native-watchdog) "$timeout_path" "$@";;
+        *) return 125;;
+    esac
+}
+
+require_tools() {
+    missing=no
+    for required in "$@"; do
+        if ! command -v "$required" >/dev/null 2>&1; then
+            printf 'missing_read_only_tool=%s\n' "$required"
+            missing=yes
+        fi
+    done
+    if [ "$missing" = yes ]; then
+        printf 'status=required-read-only-tool-unavailable\n'
+        return 1
+    fi
+}
+
 tool_state() {
     name=$1
     path=/sbin/$name
@@ -51,10 +144,21 @@ tool_state() {
 }
 
 capture() {
-    # Preserve command exit status after a bounded pipe. Never print this raw
-    # data to the operator: it is consumed only by the offline redactor.
-    { if timeout -k 1 5 "$@" 2>/dev/null; then rc=0; else rc=$?; fi; printf '\n__HOTPOT_EXIT_%s__\n' "$rc"; } |
-        head -c 2000001
+    # Add a sentinel AFTER head so command substitution cannot hide truncation
+    # by stripping trailing newlines. Never return a clipped exit marker.
+    raw=$(
+        { if [ "$1" = /sbin/iptables-restore ] && [ "$2" = --help ]; then
+                if bounded_read "$@" 2>&1; then rc=0; else rc=$?; fi
+            elif bounded_read "$@" 2>/dev/null; then rc=0; else rc=$?; fi
+            printf '\n__HOTPOT_EXIT_%s__\n' "$rc"; } | head -c 2000001
+        printf x
+    )
+    raw=${raw%x}
+    if [ "${#raw}" -ge 2000001 ]; then
+        printf '__HOTPOT_EXIT_125__'
+    else
+        printf '%s' "$raw"
+    fi
 }
 
 version() {
@@ -137,8 +241,7 @@ collect() {
     # --help is explicitly read-only; never run --test or any restore here.
     raw=""
     if [ "$(tool_state iptables-restore)" = vendor-root-owned ]; then
-        raw=$( { if timeout -k 1 5 /sbin/iptables-restore --help 2>&1; then rc=0; else rc=$?; fi;
-            printf '\n__HOTPOT_EXIT_%s__\n' "$rc"; } | head -c 2000001 )
+        raw=$(capture /sbin/iptables-restore --help)
     fi
     # Older vendor binaries can return a nonzero help status; only parse a
     # complete bounded output, never interpret advertisement as capability proof.
@@ -297,21 +400,24 @@ assess() {
 case "$1" in
     --offline)
         [ "$#" -eq 1 ] || usage
-        command -v awk >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 && command -v head >/dev/null 2>&1 || {
-            printf 'status=required-read-only-tool-unavailable\n'; exit 2; }
+        require_tools awk sha256sum head || exit 2
         head -c 4000001 | assess;;
     --live-read-only)
-        [ "$#" -le 3 ] || usage
+        [ "$#" -le 4 ] || usage
         bridge=${2:-}
         lan=${3:-}
         for interface in "$bridge" "$lan"; do
             case "$interface" in '' ) :;; *[!A-Za-z0-9_.-]*|.|..|-*) usage;; esac
             [ "${#interface}" -le 15 ] || usage
         done
-        for command in awk sha256sum timeout head stat readlink cat; do
-            command -v "$command" >/dev/null 2>&1 || {
-                printf 'status=required-read-only-tool-unavailable\n'; exit 2; }
-        done
+        require_tools awk sha256sum head stat readlink cat || exit 2
+        if ! select_timeout "${4:-}"; then
+            printf 'missing_read_only_tool=trusted-timeout-provider\n'
+            printf 'status=required-read-only-tool-unavailable\n'
+            exit 2
+        fi
+        printf 'timeout_backend=%s\n' "$timeout_backend"
         collect "$bridge" "$lan" | assess;;
     *) usage;;
 esac
+
